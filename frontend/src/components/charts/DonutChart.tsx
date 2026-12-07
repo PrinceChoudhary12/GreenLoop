@@ -169,7 +169,7 @@ export const DonutChart: React.FC<DonutChartProps> = ({
           </div>
 
           {showLegend && (
-            <div className="donut-legend" role="list" aria-label="Chart Legend">
+            <div className="donut-legend" role="list" aria-label="Chart Legend" tabIndex={0}>
               {segments.map((seg, idx) => (
                 <div key={`legend-${idx}`} className="legend-item" role="listitem">
                   <div className="legend-color-tag">

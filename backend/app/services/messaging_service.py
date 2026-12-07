@@ -2,10 +2,14 @@
 
 from typing import List, Optional
 from fastapi import HTTPException, status
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from backend.app.core.logging import get_logger
+from backend.app.models.enums import NotificationType, UserRole
+from backend.app.models.pickup import Pickup
+from backend.app.models.report import WasteReport
 from backend.app.models.user import User
-from backend.app.models.enums import UserRole
 from backend.app.repositories.messaging_repository import MessagingRepository
 from backend.app.schemas.messaging import (
     ConversationCreate,
@@ -17,6 +21,8 @@ from backend.app.schemas.messaging import (
     UnreadMessageCountResponse,
 )
 from backend.app.services.notification_service import NotificationService
+
+logger = get_logger(__name__)
 
 
 class MessagingService:
@@ -59,13 +65,31 @@ class MessagingService:
                 )
             return
 
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account role is not permitted to initiate conversations.",
+        )
+
     @staticmethod
-    def list_user_conversations(db: Session, current_user: User) -> ConversationListResponse:
+    def list_user_conversations(
+        db: Session,
+        current_user: User,
+        skip: int = 0,
+        limit: int = 50,
+    ) -> ConversationListResponse:
         """List all conversations where current_user is a participant."""
-        conversations = MessagingRepository.get_user_conversations(db=db, user_id=current_user.id)
+        safe_limit = min(max(1, limit), 100)
+        conversations = MessagingRepository.get_user_conversations(
+            db=db,
+            user_id=current_user.id,
+            skip=skip,
+            limit=safe_limit,
+        )
+        conversation_ids = [conversation.id for conversation in conversations]
+        last_messages = MessagingRepository.get_last_messages(db, conversation_ids)
+        unread_counts = MessagingRepository.get_unread_counts(db, current_user.id)
 
         summaries: List[ConversationSummary] = []
-        total_unread_all = 0
 
         for conv in conversations:
             part_responses: List[ParticipantResponse] = []
@@ -80,13 +104,9 @@ class MessagingService:
                     )
                 )
 
-            # Last message
-            messages, _ = MessagingRepository.get_conversation_messages(
-                db=db, conversation_id=conv.id, skip=0, limit=1
-            )
             last_msg_resp: Optional[MessageResponse] = None
-            if conv.messages:
-                last_msg = conv.messages[-1]
+            last_msg = last_messages.get(conv.id)
+            if last_msg:
                 last_msg_resp = MessageResponse(
                     id=last_msg.id,
                     conversation_id=last_msg.conversation_id,
@@ -98,10 +118,7 @@ class MessagingService:
                     created_at=last_msg.created_at,
                 )
 
-            conv_unread = MessagingRepository.get_unread_count_for_conversation(
-                db=db, conversation_id=conv.id, user_id=current_user.id
-            )
-            total_unread_all += conv_unread
+            conv_unread = unread_counts.get(conv.id, 0)
 
             summaries.append(
                 ConversationSummary(
@@ -119,9 +136,41 @@ class MessagingService:
 
         return ConversationListResponse(
             items=summaries,
-            total=len(summaries),
-            total_unread_messages=total_unread_all,
+            total=MessagingRepository.count_user_conversations(db, current_user.id),
+            total_unread_messages=MessagingRepository.get_total_unread_messages_count(
+                db=db,
+                user_id=current_user.id,
+            ),
         )
+
+    @staticmethod
+    def validate_entity_permission(
+        db: Session,
+        current_user: User,
+        recipient: User,
+        entity_type: Optional[str],
+        entity_id: Optional[int],
+    ) -> None:
+        """Ensure linked report or pickup conversations only involve related users."""
+        if entity_type == "report":
+            report = db.get(WasteReport, entity_id)
+            if not report:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Waste report not found.")
+            participant_ids = {report.user_id, report.collector_id}
+        elif entity_type == "pickup":
+            pickup = db.get(Pickup, entity_id)
+            if not pickup:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pickup not found.")
+            participant_ids = {pickup.user_id, pickup.collector_id}
+        else:
+            return
+
+        for participant in (current_user, recipient):
+            if participant.role != UserRole.ADMIN and participant.id not in participant_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only users related to the selected report or pickup may link this conversation.",
+                )
 
     @staticmethod
     def get_or_create_conversation(
@@ -131,11 +180,18 @@ class MessagingService:
         recipient = db.query(User).filter(User.id == data.recipient_id).first()
         if not recipient:
             raise HTTPException(
-                status_code=status.HTTP_440_NOT_FOUND if hasattr(status, 'HTTP_440_NOT_FOUND') else status.HTTP_404_NOT_FOUND,
+                status_code=status.HTTP_404_NOT_FOUND,
                 detail="Recipient user not found.",
             )
 
         MessagingService.validate_conversation_permission(current_user=current_user, recipient=recipient)
+        MessagingService.validate_entity_permission(
+            db=db,
+            current_user=current_user,
+            recipient=recipient,
+            entity_type=data.entity_type,
+            entity_id=data.entity_id,
+        )
 
         # Check existing conversation
         existing = MessagingRepository.find_existing_direct_conversation(
@@ -147,7 +203,8 @@ class MessagingService:
         )
 
         conv = existing
-        if not conv:
+        is_new_conversation = conv is None
+        if conv is None:
             title = data.title or f"Chat with {recipient.name}"
             conv = MessagingRepository.create_conversation(
                 db=db,
@@ -158,7 +215,7 @@ class MessagingService:
             )
 
         # Send initial message if provided
-        if data.initial_message and data.initial_message.strip():
+        if is_new_conversation and data.initial_message and data.initial_message.strip():
             MessagingService.send_message(
                 db=db,
                 current_user=current_user,
@@ -197,7 +254,12 @@ class MessagingService:
 
     @staticmethod
     def get_conversation_messages(
-        db: Session, current_user: User, conversation_id: int, skip: int = 0, limit: int = 50
+        db: Session,
+        current_user: User,
+        conversation_id: int,
+        skip: int = 0,
+        limit: int = 50,
+        latest: bool = False,
     ) -> MessageListResponse:
         """Fetch paginated message history for a conversation after verifying participant access."""
         if not MessagingRepository.is_participant(db=db, conversation_id=conversation_id, user_id=current_user.id):
@@ -206,11 +268,18 @@ class MessagingService:
                 detail="Conversation not found or access denied.",
             )
 
-        # Mark read for current user
-        MessagingRepository.mark_as_read(db=db, conversation_id=conversation_id, user_id=current_user.id)
-
         messages, total = MessagingRepository.get_conversation_messages(
-            db=db, conversation_id=conversation_id, skip=skip, limit=limit
+            db=db,
+            conversation_id=conversation_id,
+            skip=skip,
+            limit=limit,
+            latest=latest,
+        )
+        MessagingRepository.mark_messages_as_read(
+            db=db,
+            conversation_id=conversation_id,
+            user_id=current_user.id,
+            message_ids=[message.id for message in messages],
         )
 
         msg_items: List[MessageResponse] = []
@@ -233,7 +302,12 @@ class MessagingService:
             total=total,
             skip=skip,
             limit=limit,
-            has_more=(skip + limit) < total,
+            has_more=(skip + len(messages)) < total,
+            unread_count=MessagingRepository.get_unread_count_for_conversation(
+                db=db,
+                conversation_id=conversation_id,
+                user_id=current_user.id,
+            ),
         )
 
     @staticmethod
@@ -268,15 +342,19 @@ class MessagingService:
                         db=db,
                         user_id=p.user_id,
                         actor_id=current_user.id,
-                        type="NEW_MESSAGE",
+                        notification_type=NotificationType.NEW_MESSAGE,
                         title=f"New Message from {current_user.name}",
                         message=f"{current_user.name}: {trimmed_body[:60]}{'...' if len(trimmed_body) > 60 else ''}",
                         entity_type="conversation",
                         entity_id=conversation_id,
                     )
-                except Exception:
-                    # Ignore notification failures to avoid failing the message send transaction
-                    pass
+                except SQLAlchemyError:
+                    db.rollback()
+                    logger.exception(
+                        "Could not create message notification for user %s in conversation %s",
+                        p.user_id,
+                        conversation_id,
+                    )
 
         return MessageResponse(
             id=msg.id,

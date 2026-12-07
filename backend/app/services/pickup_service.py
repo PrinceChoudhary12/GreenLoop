@@ -10,6 +10,7 @@ from backend.app.core.exceptions import AppException
 from backend.app.core.logging import get_logger
 from backend.app.models.enums import ActivityAction, NotificationType, PickupStatus, ReportStatus, UserRole
 from backend.app.models.pickup import Pickup
+from backend.app.models.report import WasteReport
 from backend.app.models.user import User
 from backend.app.repositories.pickup_repository import PickupRepository
 from backend.app.repositories.report_repository import ReportRepository
@@ -25,6 +26,13 @@ class PickupService:
     """Business service orchestrating pickup workflows."""
 
     @staticmethod
+    def _load_pickup_for_update(db: Session, pickup_id: int) -> tuple[Pickup | None, WasteReport | None]:
+        repo = PickupRepository(db)
+        report_id = repo.workflow_report_id(pickup_id)
+        report = ReportRepository(db).lock_for_workflow(report_id) if report_id is not None else None
+        return (repo.get_by_id_with_relations(pickup_id), report) if report is not None else (None, None)
+
+    @staticmethod
     def request_pickup(
         db: Session,
         citizen: User,
@@ -34,7 +42,7 @@ class PickupService:
         report_repo = ReportRepository(db)
         pickup_repo = PickupRepository(db)
 
-        report = report_repo.get_by_id(payload.report_id)
+        report = report_repo.lock_for_workflow(payload.report_id)
         if not report:
             raise AppException(
                 message="Waste report not found.",
@@ -85,8 +93,7 @@ class PickupService:
 
         try:
             db.add(pickup)
-            db.commit()
-            db.refresh(pickup)
+            db.flush()
         except IntegrityError:
             db.rollback()
             raise AppException(
@@ -100,6 +107,7 @@ class PickupService:
         # Emit activity and notification
         ActivityService.log_activity(
             db=db,
+            commit=False,
             action=ActivityAction.PICKUP_REQUESTED,
             entity_type="pickup",
             entity_id=pickup.id,
@@ -109,6 +117,7 @@ class PickupService:
         )
         NotificationService.create_notification(
             db=db,
+            commit=False,
             user_id=citizen.id,
             notification_type=NotificationType.PICKUP_REQUESTED,
             title="Pickup Request Submitted",
@@ -118,6 +127,7 @@ class PickupService:
             actor_id=citizen.id,
         )
 
+        db.commit()
         return pickup_repo.get_by_id_with_relations(pickup.id) or pickup
 
     @staticmethod
@@ -172,7 +182,7 @@ class PickupService:
     ) -> Pickup:
         """Cancel a pickup adhering to strict role and status transition rules."""
         pickup_repo = PickupRepository(db)
-        pickup = pickup_repo.get_by_id_with_relations(pickup_id)
+        pickup, _ = PickupService._load_pickup_for_update(db, pickup_id)
         if not pickup:
             raise AppException(
                 message="Pickup request not found.",
@@ -221,13 +231,12 @@ class PickupService:
         pickup.cancelled_by_id = current_user.id
         pickup.cancelled_at = datetime.datetime.now(datetime.timezone.utc)
 
-        db.commit()
-        db.refresh(pickup)
-        logger.info(f"Pickup #{pickup.id} cancelled by User #{current_user.id}. Reason: {cancellation_reason}")
+        logger.info(f"Pickup #{pickup.id} cancelled by User #{current_user.id}")
 
         # Emit activity
         ActivityService.log_activity(
             db=db,
+            commit=False,
             action=ActivityAction.PICKUP_CANCELLED,
             entity_type="pickup",
             entity_id=pickup.id,
@@ -240,6 +249,7 @@ class PickupService:
         if current_user.role == UserRole.ADMIN:
             NotificationService.create_notification(
                 db=db,
+                commit=False,
                 user_id=pickup.user_id,
                 notification_type=NotificationType.PICKUP_CANCELLED,
                 title="Pickup Cancelled",
@@ -253,6 +263,7 @@ class PickupService:
         if assigned_collector_id and assigned_collector_id != current_user.id:
             NotificationService.create_notification(
                 db=db,
+                commit=False,
                 user_id=assigned_collector_id,
                 notification_type=NotificationType.PICKUP_CANCELLED,
                 title="Assigned Pickup Cancelled",
@@ -262,6 +273,7 @@ class PickupService:
                 actor_id=current_user.id,
             )
 
+        db.commit()
         return pickup_repo.get_by_id_with_relations(pickup.id) or pickup
 
     @staticmethod
@@ -289,7 +301,7 @@ class PickupService:
     ) -> Pickup:
         """Collector confirms acceptance of an assigned pickup."""
         pickup_repo = PickupRepository(db)
-        pickup = pickup_repo.get_by_id_with_relations(pickup_id)
+        pickup, _ = PickupService._load_pickup_for_update(db, pickup_id)
         if not pickup:
             raise AppException(
                 message="Pickup request not found.",
@@ -312,13 +324,12 @@ class PickupService:
             )
 
         pickup.status = PickupStatus.ACCEPTED
-        db.commit()
-        db.refresh(pickup)
         logger.info(f"Collector #{collector.id} accepted pickup #{pickup.id}.")
 
         # Emit activity and notification
         ActivityService.log_activity(
             db=db,
+            commit=False,
             action=ActivityAction.PICKUP_ACCEPTED,
             entity_type="pickup",
             entity_id=pickup.id,
@@ -328,6 +339,7 @@ class PickupService:
         )
         NotificationService.create_notification(
             db=db,
+            commit=False,
             user_id=pickup.user_id,
             notification_type=NotificationType.PICKUP_ACCEPTED,
             title="Pickup Accepted",
@@ -337,6 +349,7 @@ class PickupService:
             actor_id=collector.id,
         )
 
+        db.commit()
         return pickup_repo.get_by_id_with_relations(pickup.id) or pickup
 
     @staticmethod
@@ -347,7 +360,7 @@ class PickupService:
     ) -> Pickup:
         """Collector indicates pickup route/collection is in progress."""
         pickup_repo = PickupRepository(db)
-        pickup = pickup_repo.get_by_id_with_relations(pickup_id)
+        pickup, _ = PickupService._load_pickup_for_update(db, pickup_id)
         if not pickup:
             raise AppException(
                 message="Pickup request not found.",
@@ -370,13 +383,12 @@ class PickupService:
             )
 
         pickup.status = PickupStatus.IN_PROGRESS
-        db.commit()
-        db.refresh(pickup)
         logger.info(f"Collector #{collector.id} started pickup #{pickup.id}.")
 
         # Emit activity and notification
         ActivityService.log_activity(
             db=db,
+            commit=False,
             action=ActivityAction.PICKUP_IN_PROGRESS,
             entity_type="pickup",
             entity_id=pickup.id,
@@ -386,6 +398,7 @@ class PickupService:
         )
         NotificationService.create_notification(
             db=db,
+            commit=False,
             user_id=pickup.user_id,
             notification_type=NotificationType.PICKUP_IN_PROGRESS,
             title="Pickup In Progress",
@@ -395,6 +408,7 @@ class PickupService:
             actor_id=collector.id,
         )
 
+        db.commit()
         return pickup_repo.get_by_id_with_relations(pickup.id) or pickup
 
     @staticmethod
@@ -405,9 +419,8 @@ class PickupService:
     ) -> Pickup:
         """Collector marks pickup completed, atomically resolving the associated waste report."""
         pickup_repo = PickupRepository(db)
-        report_repo = ReportRepository(db)
 
-        pickup = pickup_repo.get_by_id_with_relations(pickup_id)
+        pickup, report = PickupService._load_pickup_for_update(db, pickup_id)
         if not pickup:
             raise AppException(
                 message="Pickup request not found.",
@@ -429,7 +442,6 @@ class PickupService:
                 error_code="INVALID_STATUS_TRANSITION",
             )
 
-        report = report_repo.get_by_id(pickup.report_id)
         if not report:
             raise AppException(
                 message="Associated waste report not found.",
@@ -444,28 +456,17 @@ class PickupService:
                 error_code="REPORT_ALREADY_RESOLVED_OR_REJECTED",
             )
 
-        # Atomic transaction execution
-        try:
-            pickup.status = PickupStatus.COMPLETED
-            pickup.completed_at = datetime.datetime.now(datetime.timezone.utc)
-            report.status = ReportStatus.RESOLVED
-            report.collector_id = collector.id
-            db.commit()
-            db.refresh(pickup)
-        except Exception as exc:
-            db.rollback()
-            logger.error(f"Failed to complete pickup #{pickup.id}: {exc}")
-            raise AppException(
-                message="Failed to complete pickup and update waste report.",
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                error_code="COMPLETION_TRANSACTION_FAILED",
-            )
+        pickup.status = PickupStatus.COMPLETED
+        pickup.completed_at = datetime.datetime.now(datetime.timezone.utc)
+        report.status = ReportStatus.RESOLVED
+        report.collector_id = collector.id
 
         logger.info(f"Collector #{collector.id} completed pickup #{pickup.id}; Report #{report.id} resolved.")
 
         # Emit activity and notification
         ActivityService.log_activity(
             db=db,
+            commit=False,
             action=ActivityAction.PICKUP_COMPLETED,
             entity_type="pickup",
             entity_id=pickup.id,
@@ -475,6 +476,7 @@ class PickupService:
         )
         NotificationService.create_notification(
             db=db,
+            commit=False,
             user_id=pickup.user_id,
             notification_type=NotificationType.PICKUP_COMPLETED,
             title="Pickup Completed",
@@ -484,6 +486,7 @@ class PickupService:
             actor_id=collector.id,
         )
 
+        db.commit()
         return pickup_repo.get_by_id_with_relations(pickup.id) or pickup
 
     @staticmethod
@@ -497,7 +500,7 @@ class PickupService:
         pickup_repo = PickupRepository(db)
         user_repo = UserRepository(db)
 
-        pickup = pickup_repo.get_by_id_with_relations(pickup_id)
+        pickup, report = PickupService._load_pickup_for_update(db, pickup_id)
         if not pickup:
             raise AppException(
                 message="Pickup request not found.",
@@ -505,7 +508,10 @@ class PickupService:
                 error_code="PICKUP_NOT_FOUND",
             )
 
-        if pickup.status in [PickupStatus.COMPLETED, PickupStatus.CANCELLED]:
+        if report is None or report.status in (ReportStatus.RESOLVED, ReportStatus.REJECTED):
+            raise AppException("The associated report is closed.", 409, "REPORT_ALREADY_CLOSED")
+
+        if pickup.status in [PickupStatus.ACCEPTED, PickupStatus.IN_PROGRESS, PickupStatus.COMPLETED, PickupStatus.CANCELLED]:
             raise AppException(
                 message=f"Cannot schedule a {pickup.status.value.lower()} pickup.",
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -532,12 +538,13 @@ class PickupService:
                     error_code="INVALID_OR_INACTIVE_COLLECTOR",
                 )
             pickup.collector_id = collector.id
+            report.collector_id = collector.id
+            if report.status == ReportStatus.SUBMITTED:
+                report.status = ReportStatus.UNDER_REVIEW
             pickup.status = PickupStatus.ASSIGNED
         else:
-            pickup.status = PickupStatus.SCHEDULED
+            pickup.status = PickupStatus.ASSIGNED if pickup.collector_id else PickupStatus.SCHEDULED
 
-        db.commit()
-        db.refresh(pickup)
         logger.info(f"Admin #{admin_user.id} scheduled pickup #{pickup.id} (Status: {pickup.status.value}).")
 
         # Emit activity and notification
@@ -545,6 +552,7 @@ class PickupService:
         if collector:
             ActivityService.log_activity(
                 db=db,
+                commit=False,
                 action=ActivityAction.PICKUP_SCHEDULED,
                 entity_type="pickup",
                 entity_id=pickup.id,
@@ -554,6 +562,7 @@ class PickupService:
             )
             NotificationService.create_notification(
                 db=db,
+                commit=False,
                 user_id=pickup.user_id,
                 notification_type=NotificationType.PICKUP_SCHEDULED,
                 title="Pickup Scheduled",
@@ -564,6 +573,7 @@ class PickupService:
             )
             NotificationService.create_notification(
                 db=db,
+                commit=False,
                 user_id=collector.id,
                 notification_type=NotificationType.PICKUP_ASSIGNED,
                 title="New Pickup Assigned",
@@ -575,6 +585,7 @@ class PickupService:
         else:
             ActivityService.log_activity(
                 db=db,
+                commit=False,
                 action=ActivityAction.PICKUP_SCHEDULED,
                 entity_type="pickup",
                 entity_id=pickup.id,
@@ -584,6 +595,7 @@ class PickupService:
             )
             NotificationService.create_notification(
                 db=db,
+                commit=False,
                 user_id=pickup.user_id,
                 notification_type=NotificationType.PICKUP_SCHEDULED,
                 title="Pickup Scheduled",
@@ -593,6 +605,7 @@ class PickupService:
                 actor_id=admin_user.id,
             )
 
+        db.commit()
         return pickup_repo.get_by_id_with_relations(pickup.id) or pickup
 
     @staticmethod
@@ -606,13 +619,16 @@ class PickupService:
         pickup_repo = PickupRepository(db)
         user_repo = UserRepository(db)
 
-        pickup = pickup_repo.get_by_id_with_relations(pickup_id)
+        pickup, report = PickupService._load_pickup_for_update(db, pickup_id)
         if not pickup:
             raise AppException(
                 message="Pickup request not found.",
                 status_code=status.HTTP_404_NOT_FOUND,
                 error_code="PICKUP_NOT_FOUND",
             )
+
+        if report is None or report.status in (ReportStatus.RESOLVED, ReportStatus.REJECTED):
+            raise AppException("The associated report is closed.", 409, "REPORT_ALREADY_CLOSED")
 
         if pickup.status in [PickupStatus.IN_PROGRESS, PickupStatus.COMPLETED, PickupStatus.CANCELLED]:
             raise AppException(
@@ -629,16 +645,20 @@ class PickupService:
                 error_code="INVALID_OR_INACTIVE_COLLECTOR",
             )
 
+        if pickup.collector_id == collector.id and pickup.status in (PickupStatus.ASSIGNED, PickupStatus.ACCEPTED):
+            return pickup
         pickup.collector_id = collector.id
+        report.collector_id = collector.id
+        if report.status == ReportStatus.SUBMITTED:
+            report.status = ReportStatus.UNDER_REVIEW
         pickup.status = PickupStatus.ASSIGNED
 
-        db.commit()
-        db.refresh(pickup)
         logger.info(f"Admin #{admin_user.id} assigned collector #{collector.id} to pickup #{pickup.id}.")
 
         # Emit activity and notifications
         ActivityService.log_activity(
             db=db,
+            commit=False,
             action=ActivityAction.PICKUP_ASSIGNED,
             entity_type="pickup",
             entity_id=pickup.id,
@@ -648,6 +668,7 @@ class PickupService:
         )
         NotificationService.create_notification(
             db=db,
+            commit=False,
             user_id=pickup.user_id,
             notification_type=NotificationType.PICKUP_ASSIGNED,
             title="Collector Assigned",
@@ -658,6 +679,7 @@ class PickupService:
         )
         NotificationService.create_notification(
             db=db,
+            commit=False,
             user_id=collector.id,
             notification_type=NotificationType.PICKUP_ASSIGNED,
             title="New Pickup Assigned",
@@ -667,6 +689,7 @@ class PickupService:
             actor_id=admin_user.id,
         )
 
+        db.commit()
         return pickup_repo.get_by_id_with_relations(pickup.id) or pickup
 
     @staticmethod

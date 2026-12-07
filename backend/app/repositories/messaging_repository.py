@@ -1,9 +1,9 @@
 """Repository for messaging database operations."""
 
 from datetime import datetime
-from typing import List, Optional, Tuple
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from typing import Dict, List, Optional, Tuple
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
 from backend.app.models.messaging import Conversation, ConversationParticipant, Message
 from backend.app.models.user import User
@@ -26,18 +26,32 @@ class MessagingRepository:
         )
 
     @staticmethod
-    def get_user_conversations(db: Session, user_id: int) -> List[Conversation]:
-        """Fetch all conversations for a specific user ordered by last updated."""
-        subquery = (
-            db.query(ConversationParticipant.conversation_id)
-            .filter(ConversationParticipant.user_id == user_id)
-            .scalar_subquery()
-        )
+    def get_user_conversations(
+        db: Session, user_id: int, skip: int = 0, limit: int = 50
+    ) -> List[Conversation]:
+        """Fetch a page of conversations for a user, newest activity first."""
         return (
             db.query(Conversation)
-            .filter(Conversation.id.in_(subquery))
-            .order_by(Conversation.updated_at.desc())
+            .join(ConversationParticipant, ConversationParticipant.conversation_id == Conversation.id)
+            .filter(ConversationParticipant.user_id == user_id)
+            .options(
+                selectinload(Conversation.participants).joinedload(ConversationParticipant.user),
+            )
+            .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
+            .offset(skip)
+            .limit(limit)
             .all()
+        )
+
+    @staticmethod
+    def count_user_conversations(db: Session, user_id: int) -> int:
+        """Count conversations available to a user."""
+        return (
+            db.query(func.count(Conversation.id))
+            .join(ConversationParticipant, ConversationParticipant.conversation_id == Conversation.id)
+            .filter(ConversationParticipant.user_id == user_id)
+            .scalar()
+            or 0
         )
 
     @staticmethod
@@ -54,27 +68,27 @@ class MessagingRepository:
         entity_id: Optional[int] = None,
     ) -> Optional[Conversation]:
         """Find an existing conversation between two users with matching entity filter if provided."""
-        # Find conversation IDs where user1 is participant
-        c1_ids = [
-            cp.conversation_id
-            for cp in db.query(ConversationParticipant.conversation_id)
-            .filter(ConversationParticipant.user_id == user1_id)
-            .all()
-        ]
-        if not c1_ids:
-            return None
-
-        # Filter those IDs where user2 is also a participant
+        other_participant = aliased(ConversationParticipant)
         query = (
             db.query(Conversation)
-            .join(ConversationParticipant)
+            .join(ConversationParticipant, ConversationParticipant.conversation_id == Conversation.id)
             .filter(
-                Conversation.id.in_(c1_ids),
-                ConversationParticipant.user_id == user2_id,
+                ConversationParticipant.user_id == user1_id,
+                select(1)
+                .where(
+                    other_participant.conversation_id == Conversation.id,
+                    other_participant.user_id == user2_id,
+                )
+                .exists(),
             )
         )
 
-        if entity_type and entity_id:
+        if entity_type is None and entity_id is None:
+            query = query.filter(
+                Conversation.entity_type.is_(None),
+                Conversation.entity_id.is_(None),
+            )
+        else:
             query = query.filter(
                 Conversation.entity_type == entity_type,
                 Conversation.entity_id == entity_id,
@@ -117,13 +131,78 @@ class MessagingRepository:
 
     @staticmethod
     def get_conversation_messages(
-        db: Session, conversation_id: int, skip: int = 0, limit: int = 50
+        db: Session,
+        conversation_id: int,
+        skip: int = 0,
+        limit: int = 50,
+        latest: bool = False,
     ) -> Tuple[List[Message], int]:
-        """Retrieve paginated messages for a conversation, ordered chronologically."""
+        """Retrieve a stable chronological page, optionally counting back from newest."""
         query = db.query(Message).filter(Message.conversation_id == conversation_id)
         total = query.count()
-        messages = query.order_by(Message.created_at.asc()).offset(skip).limit(limit).all()
+        if latest:
+            messages = (
+                query.order_by(Message.created_at.desc(), Message.id.desc())
+                .offset(skip)
+                .limit(limit)
+                .all()
+            )
+            messages.reverse()
+        else:
+            messages = (
+                query.order_by(Message.created_at.asc(), Message.id.asc())
+                .offset(skip)
+                .limit(limit)
+                .all()
+            )
         return messages, total
+
+    @staticmethod
+    def get_last_messages(db: Session, conversation_ids: List[int]) -> Dict[int, Message]:
+        """Fetch the newest message for each conversation in one query."""
+        if not conversation_ids:
+            return {}
+
+        ranked_messages = (
+            db.query(
+                Message.id.label("message_id"),
+                func.row_number()
+                .over(
+                    partition_by=Message.conversation_id,
+                    order_by=(Message.created_at.desc(), Message.id.desc()),
+                )
+                .label("message_rank"),
+            )
+            .filter(Message.conversation_id.in_(conversation_ids))
+            .subquery()
+        )
+        messages = (
+            db.query(Message)
+            .join(ranked_messages, ranked_messages.c.message_id == Message.id)
+            .filter(ranked_messages.c.message_rank == 1)
+            .options(joinedload(Message.sender))
+            .all()
+        )
+        return {message.conversation_id: message for message in messages}
+
+    @staticmethod
+    def get_unread_counts(db: Session, user_id: int) -> Dict[int, int]:
+        """Fetch unread message counts grouped by conversation in one query."""
+        rows = (
+            db.query(Message.conversation_id, func.count(Message.id))
+            .join(
+                ConversationParticipant,
+                ConversationParticipant.conversation_id == Message.conversation_id,
+            )
+            .filter(
+                ConversationParticipant.user_id == user_id,
+                Message.sender_id != user_id,
+                Message.is_read.is_(False),
+            )
+            .group_by(Message.conversation_id)
+            .all()
+        )
+        return {conversation_id: count for conversation_id, count in rows}
 
     @staticmethod
     def add_message(db: Session, conversation_id: int, sender_id: int, body: str) -> Message:
@@ -176,6 +255,42 @@ class MessagingRepository:
         return updated_rows
 
     @staticmethod
+    def mark_messages_as_read(
+        db: Session,
+        conversation_id: int,
+        user_id: int,
+        message_ids: List[int],
+    ) -> int:
+        """Mark only the fetched message page as read for its participant."""
+        if not message_ids:
+            return 0
+
+        now = datetime.utcnow()
+        participant = (
+            db.query(ConversationParticipant)
+            .filter(
+                ConversationParticipant.conversation_id == conversation_id,
+                ConversationParticipant.user_id == user_id,
+            )
+            .first()
+        )
+        if participant:
+            participant.last_read_at = max(participant.last_read_at, now)
+
+        updated_rows = (
+            db.query(Message)
+            .filter(
+                Message.id.in_(message_ids),
+                Message.conversation_id == conversation_id,
+                Message.sender_id != user_id,
+                Message.is_read.is_(False),
+            )
+            .update({Message.is_read: True}, synchronize_session="fetch")
+        )
+        db.commit()
+        return updated_rows
+
+    @staticmethod
     def get_unread_count_for_conversation(db: Session, conversation_id: int, user_id: int) -> int:
         """Get unread message count for a single user in a conversation."""
         return (
@@ -191,21 +306,17 @@ class MessagingRepository:
     @staticmethod
     def get_total_unread_messages_count(db: Session, user_id: int) -> int:
         """Get total count of unread messages for a user across all their conversations."""
-        conv_ids = [
-            cp.conversation_id
-            for cp in db.query(ConversationParticipant.conversation_id)
-            .filter(ConversationParticipant.user_id == user_id)
-            .all()
-        ]
-        if not conv_ids:
-            return 0
-
         return (
-            db.query(Message)
-            .filter(
-                Message.conversation_id.in_(conv_ids),
-                Message.sender_id != user_id,
-                Message.is_read == False,  # noqa: E712
+            db.query(func.count(Message.id))
+            .join(
+                ConversationParticipant,
+                ConversationParticipant.conversation_id == Message.conversation_id,
             )
-            .count()
+            .filter(
+                ConversationParticipant.user_id == user_id,
+                Message.sender_id != user_id,
+                Message.is_read.is_(False),
+            )
+            .scalar()
+            or 0
         )

@@ -43,6 +43,7 @@ export const Register: React.FC = () => {
   const [form, setForm] = useState<FormState>({ name: '', email: '', password: '', passwordConfirm: '' });
   const [fieldErrors, setFieldErrors] = useState<FormErrors>({});
   const [serverError, setServerError] = useState<string | null>(null);
+  const [registrationMessage, setRegistrationMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
@@ -65,14 +66,13 @@ export const Register: React.FC = () => {
     setServerError(null);
     try {
       if (role === 'COLLECTOR') {
-        const { access_token, user } = await authService.registerCollector({
+        const result = await authService.registerCollector({
           name: form.name.trim(),
           email: form.email.trim(),
           password: form.password,
           password_confirm: form.passwordConfirm,
         });
-        login(access_token, user);
-        navigate('/collector', { replace: true });
+        setRegistrationMessage(result.message);
       } else {
         const { access_token, user } = await authService.register({
           name: form.name.trim(),
@@ -101,8 +101,14 @@ export const Register: React.FC = () => {
         </div>
 
         <div className="auth-header">
-          <h1 className="auth-title">Create your account</h1>
-          <p className="auth-subtitle">Join GreenLoop and make a difference</p>
+          <h1 className="auth-title">
+            {registrationMessage ? 'Application submitted' : 'Create your account'}
+          </h1>
+          <p className="auth-subtitle">
+            {registrationMessage
+              ? 'You can sign in after an administrator approves your collector account.'
+              : 'Join GreenLoop and make a difference'}
+          </p>
         </div>
 
         {serverError && (
@@ -111,6 +117,11 @@ export const Register: React.FC = () => {
           </div>
         )}
 
+        {registrationMessage ? (
+          <div className="auth-success" role="status">
+            {registrationMessage}
+          </div>
+        ) : (
         <form onSubmit={handleSubmit} className="auth-form" noValidate>
           <div className="role-selector-group">
             <label className="form-label">I want to join as</label>
@@ -225,9 +236,10 @@ export const Register: React.FC = () => {
             {loading ? 'Creating account...' : 'Create account'}
           </button>
         </form>
+        )}
 
         <p className="auth-footer-text">
-          Already have an account?{' '}
+          {registrationMessage ? 'After approval, sign in here: ' : 'Already have an account? '}
           <Link to="/login" className="auth-link">Sign in</Link>
         </p>
       </div>

@@ -1,6 +1,16 @@
-import type { TokenResponse, User } from '../types/auth';
+import type { MessageResponse, TokenResponse, User } from '../types/auth';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+
+export class AuthSessionError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'AuthSessionError';
+    this.status = status;
+  }
+}
 
 export const authService = {
   async register(payload: {
@@ -27,7 +37,7 @@ export const authService = {
     email: string;
     password: string;
     password_confirm: string;
-  }): Promise<TokenResponse> {
+  }): Promise<MessageResponse> {
     const response = await fetch(`${API_BASE}/api/v1/auth/register/collector`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -38,7 +48,7 @@ export const authService = {
       const msg = data?.error?.message || 'Collector registration failed. Please try again.';
       throw new Error(msg);
     }
-    return data as TokenResponse;
+    return data as MessageResponse;
   },
 
   async login(email: string, password: string): Promise<TokenResponse> {
@@ -59,7 +69,9 @@ export const authService = {
     const response = await fetch(`${API_BASE}/api/v1/auth/me`, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
     });
-    if (!response.ok) throw new Error('Session expired. Please log in again.');
+    if (!response.ok) {
+      throw new AuthSessionError('Session could not be verified.', response.status);
+    }
     return response.json();
   },
 

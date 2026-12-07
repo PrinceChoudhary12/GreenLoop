@@ -60,6 +60,8 @@ def test_analytics_repository_calculations_and_structure(db_session: Session):
     assert len(cat_data["categories"]) == len(WasteCategory)
     total_cat_reports = sum(c["report_count"] for c in cat_data["categories"])
     assert total_cat_reports == cat_data["total_reports"]
+    if cat_data["total_reports"] == 0:
+        assert all(c["report_count"] == 0 for c in cat_data["categories"])
 
     for cat_item in cat_data["categories"]:
         assert 0.0 <= cat_item["percentage"] <= 100.0
@@ -160,6 +162,105 @@ def test_time_boundary_helper():
     assert t7 is not None and (now - t7).days in (6, 7, 8)
     assert t30 is not None and (now - t30).days in (29, 30, 31)
     assert t90 is not None and (now - t90).days in (89, 90, 91)
+
+
+def test_trends_filter_exact_event_boundaries_and_use_resolution_timestamps(db_session: Session):
+    """Trend events are filtered by event time, including old records resolved in-range."""
+    boundary = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=10)).replace(
+        microsecond=0
+    )
+    repo = AnalyticsRepository(db_session)
+    metric_names = (
+        "submitted_reports",
+        "resolved_reports",
+        "requested_pickups",
+        "completed_pickups",
+    )
+    baseline = {
+        name: sum(point[name] for point in repo.get_trend_metrics(
+            start_date=boundary,
+            interval=TrendIntervalEnum.DAY,
+        ))
+        for name in metric_names
+    }
+    citizen, _ = _create_user(db_session, UserRole.CITIZEN, "trend_boundary_citizen")
+    collector, _ = _create_user(db_session, UserRole.COLLECTOR, "trend_boundary_collector")
+
+    before_boundary = WasteReport(
+        user_id=citizen.id,
+        category=WasteCategory.PLASTIC,
+        description="Submitted just before range",
+        location="North Park",
+        status=ReportStatus.SUBMITTED,
+        priority=ReportPriority.LOW,
+        created_at=boundary - datetime.timedelta(seconds=1),
+    )
+    at_boundary = WasteReport(
+        user_id=citizen.id,
+        category=WasteCategory.PAPER,
+        description="Submitted at range start",
+        location="South Park",
+        status=ReportStatus.SUBMITTED,
+        priority=ReportPriority.LOW,
+        created_at=boundary,
+    )
+    resolved_old_report = WasteReport(
+        user_id=citizen.id,
+        collector_id=collector.id,
+        category=WasteCategory.GENERAL,
+        description="Resolved in range",
+        location="Old Road",
+        status=ReportStatus.RESOLVED,
+        priority=ReportPriority.MEDIUM,
+        created_at=boundary - datetime.timedelta(days=5),
+        updated_at=boundary + datetime.timedelta(days=1),
+    )
+    db_session.add_all([before_boundary, at_boundary, resolved_old_report])
+    db_session.commit()
+    db_session.add_all([
+        Pickup(
+            report_id=at_boundary.id,
+            user_id=citizen.id,
+            status=PickupStatus.REQUESTED,
+            created_at=boundary,
+        ),
+        Pickup(
+            report_id=resolved_old_report.id,
+            user_id=citizen.id,
+            collector_id=collector.id,
+            status=PickupStatus.COMPLETED,
+            created_at=boundary - datetime.timedelta(days=5),
+            completed_at=boundary + datetime.timedelta(days=2),
+        ),
+    ])
+    db_session.commit()
+
+    points = repo.get_trend_metrics(
+        start_date=boundary,
+        interval=TrendIntervalEnum.DAY,
+    )
+    totals = {name: sum(point[name] for point in points) for name in metric_names}
+    assert {name: totals[name] - baseline[name] for name in metric_names} == {
+        "submitted_reports": 1,
+        "resolved_reports": 1,
+        "requested_pickups": 1,
+        "completed_pickups": 1,
+    }
+
+
+def test_monthly_trend_buckets_follow_calendar_months(db_session: Session):
+    """Monthly chart buckets advance by calendar month, not fixed 30-day periods."""
+    start = datetime.datetime(2024, 12, 1, tzinfo=datetime.timezone.utc)
+    points = AnalyticsRepository(db_session).get_trend_metrics(
+        start_date=start,
+        interval=TrendIntervalEnum.MONTH,
+    )
+    assert [point["timestamp"].day for point in points[:3]] == [1, 1, 1]
+    assert [(point["timestamp"].year, point["timestamp"].month) for point in points[:3]] == [
+        (2024, 12),
+        (2025, 1),
+        (2025, 2),
+    ]
 
 
 # ==============================================================================

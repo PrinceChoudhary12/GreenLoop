@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { ReportPhoto } from '../../components/media/ReportPhoto';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   BarChart3,
   Calendar,
   CheckCircle2,
-  ExternalLink,
   History,
   Inbox,
   Lock,
@@ -49,7 +49,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   OTHER: 'Other',
 };
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+const ADMIN_PAGE_SIZE = 50;
 
 function getStatusForBadge(status: string): 'healthy' | 'degraded' | 'unhealthy' {
   if (status === 'RESOLVED' || status === 'COMPLETED') return 'healthy';
@@ -68,6 +68,11 @@ export const AdminDashboard: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'users' | 'reports' | 'pickups' | 'audit' | 'centers'>('users');
   const [loading, setLoading] = useState(true);
+  const [loadingMoreTab, setLoadingMoreTab] = useState<string | null>(null);
+  const [hasMoreUsers, setHasMoreUsers] = useState(false);
+  const [hasMoreReports, setHasMoreReports] = useState(false);
+  const [hasMorePickups, setHasMorePickups] = useState(false);
+  const [hasMoreActivities, setHasMoreActivities] = useState(false);
   const [actionInProgress, setActionInProgress] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -113,6 +118,7 @@ export const AdminDashboard: React.FC = () => {
     name: '', address: '', is_active: true,
   });
   const [centerSaving, setCenterSaving] = useState(false);
+  const dataRequestRef = useRef(0);
 
   const loadCenters = useCallback(async () => {
     if (!token) return;
@@ -189,7 +195,11 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const loadAllData = useCallback(async () => {
-    if (!token) return;
+    const requestId = ++dataRequestRef.current;
+    if (!token) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setErrorMessage(null);
     try {
@@ -206,34 +216,49 @@ export const AdminDashboard: React.FC = () => {
           role: userRoleFilter || undefined,
           is_active: activeParam,
           search: userSearchQuery.trim() || undefined,
+          skip: 0,
+          limit: ADMIN_PAGE_SIZE,
         }),
         adminService.getReports(token, {
           status: reportStatusFilter || undefined,
           category: reportCategoryFilter || undefined,
           priority: reportPriorityFilter || undefined,
           search: reportSearchQuery.trim() || undefined,
+          skip: 0,
+          limit: ADMIN_PAGE_SIZE,
         }),
         adminService.getCollectors(token),
         pickupService.getAdminPickups(token, {
           status: (pickupStatusFilter as PickupStatus) || undefined,
           search: pickupSearchQuery.trim() || undefined,
+          skip: 0,
+          limit: ADMIN_PAGE_SIZE,
         }),
         activityService.fetchAdminActivity(token, {
           action: auditActionFilter || undefined,
           entity_type: auditEntityTypeFilter || undefined,
-          limit: 50,
+          skip: 0,
+          limit: ADMIN_PAGE_SIZE,
         }),
       ]);
-      setMetrics(m);
-      setUsers(u);
-      setReports(r);
-      setCollectors(c);
-      setPickups(p);
-      setActivities(a.items);
+      if (requestId === dataRequestRef.current) {
+        setMetrics(m);
+        setUsers(u);
+        setReports(r);
+        setCollectors(c);
+        setPickups(p);
+        setActivities(a.items);
+        setHasMoreUsers(u.length === ADMIN_PAGE_SIZE);
+        setHasMoreReports(r.length === ADMIN_PAGE_SIZE);
+        setHasMorePickups(p.length === ADMIN_PAGE_SIZE);
+        setHasMoreActivities(a.items.length === ADMIN_PAGE_SIZE);
+      }
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to load administrator data.');
+      if (requestId === dataRequestRef.current) {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to load administrator data.');
+      }
     } finally {
-      setLoading(false);
+      if (requestId === dataRequestRef.current) setLoading(false);
     }
   }, [
     token,
@@ -250,77 +275,108 @@ export const AdminDashboard: React.FC = () => {
     auditEntityTypeFilter,
   ]);
 
+  const loadMoreUsers = async () => {
+    if (!token || loadingMoreTab || !hasMoreUsers) return;
+    const requestId = dataRequestRef.current;
+    setLoadingMoreTab('users');
+    try {
+      const page = await adminService.getUsers(token, {
+        role: userRoleFilter || undefined,
+        is_active: userActiveFilter === 'ACTIVE' ? true : userActiveFilter === 'DEACTIVATED' ? false : undefined,
+        search: userSearchQuery.trim() || undefined,
+        skip: users.length,
+        limit: ADMIN_PAGE_SIZE,
+      });
+      if (requestId === dataRequestRef.current) {
+        setUsers(current => [...current, ...page]);
+        setHasMoreUsers(page.length === ADMIN_PAGE_SIZE);
+      }
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to load more users.');
+    } finally {
+      setLoadingMoreTab(null);
+    }
+  };
+
+  const loadMoreReports = async () => {
+    if (!token || loadingMoreTab || !hasMoreReports) return;
+    const requestId = dataRequestRef.current;
+    setLoadingMoreTab('reports');
+    try {
+      const page = await adminService.getReports(token, {
+        status: reportStatusFilter || undefined,
+        category: reportCategoryFilter || undefined,
+        priority: reportPriorityFilter || undefined,
+        search: reportSearchQuery.trim() || undefined,
+        skip: reports.length,
+        limit: ADMIN_PAGE_SIZE,
+      });
+      if (requestId === dataRequestRef.current) {
+        setReports(current => [...current, ...page]);
+        setHasMoreReports(page.length === ADMIN_PAGE_SIZE);
+      }
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to load more reports.');
+    } finally {
+      setLoadingMoreTab(null);
+    }
+  };
+
+  const loadMorePickups = async () => {
+    if (!token || loadingMoreTab || !hasMorePickups) return;
+    const requestId = dataRequestRef.current;
+    setLoadingMoreTab('pickups');
+    try {
+      const page = await pickupService.getAdminPickups(token, {
+        status: (pickupStatusFilter as PickupStatus) || undefined,
+        search: pickupSearchQuery.trim() || undefined,
+        skip: pickups.length,
+        limit: ADMIN_PAGE_SIZE,
+      });
+      if (requestId === dataRequestRef.current) {
+        setPickups(current => [...current, ...page]);
+        setHasMorePickups(page.length === ADMIN_PAGE_SIZE);
+      }
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to load more pickups.');
+    } finally {
+      setLoadingMoreTab(null);
+    }
+  };
+
+  const loadMoreActivities = async () => {
+    if (!token || loadingMoreTab || !hasMoreActivities) return;
+    const requestId = dataRequestRef.current;
+    setLoadingMoreTab('audit');
+    try {
+      const page = await activityService.fetchAdminActivity(token, {
+        action: auditActionFilter || undefined,
+        entity_type: auditEntityTypeFilter || undefined,
+        skip: activities.length,
+        limit: ADMIN_PAGE_SIZE,
+      });
+      if (requestId === dataRequestRef.current) {
+        setActivities(current => [...current, ...page.items]);
+        setHasMoreActivities(page.items.length === ADMIN_PAGE_SIZE);
+      }
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to load more audit records.');
+    } finally {
+      setLoadingMoreTab(null);
+    }
+  };
+
   // Load centers when tab becomes active
   useEffect(() => {
     if (activeTab === 'centers') loadCenters();
   }, [activeTab, loadCenters]);
 
   useEffect(() => {
-    if (!token) return;
-    let isMounted = true;
-
-    const activeParam =
-      userActiveFilter === 'ACTIVE'
-        ? true
-        : userActiveFilter === 'DEACTIVATED'
-        ? false
-        : undefined;
-
-    Promise.all([
-      adminService.getMetrics(token),
-      adminService.getUsers(token, {
-        role: userRoleFilter || undefined,
-        is_active: activeParam,
-        search: userSearchQuery.trim() || undefined,
-      }),
-      adminService.getReports(token, {
-        status: reportStatusFilter || undefined,
-        category: reportCategoryFilter || undefined,
-        priority: reportPriorityFilter || undefined,
-        search: reportSearchQuery.trim() || undefined,
-      }),
-      adminService.getCollectors(token),
-      pickupService.getAdminPickups(token, {
-        status: (pickupStatusFilter as PickupStatus) || undefined,
-        search: pickupSearchQuery.trim() || undefined,
-      }),
-    ])
-      .then(([m, u, r, c, p]) => {
-        if (isMounted) {
-          setMetrics(m);
-          setUsers(u);
-          setReports(r);
-          setCollectors(c);
-          setPickups(p);
-          setErrorMessage(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (isMounted) {
-          setErrorMessage(err instanceof Error ? err.message : 'Failed to load administrator data.');
-        }
-      })
-      .finally(() => {
-        if (isMounted) {
-          setLoading(false);
-        }
-      });
-
+    void loadAllData();
     return () => {
-      isMounted = false;
+      dataRequestRef.current += 1;
     };
-  }, [
-    token,
-    userRoleFilter,
-    userActiveFilter,
-    userSearchQuery,
-    reportStatusFilter,
-    reportCategoryFilter,
-    reportPriorityFilter,
-    reportSearchQuery,
-    pickupStatusFilter,
-    pickupSearchQuery,
-  ]);
+  }, [loadAllData]);
 
   const handleToggleUserStatus = async (targetUser: AdminUser) => {
     if (!token) return;
@@ -426,7 +482,7 @@ export const AdminDashboard: React.FC = () => {
             Welcome, {currentUser?.name}. Monitor platform health, manage user accounts, and coordinate citywide collection operations.
           </p>
         </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div className="admin-header-actions">
           <Link
             to="/admin/analytics"
             className="btn btn-primary btn-sm"
@@ -485,8 +541,8 @@ export const AdminDashboard: React.FC = () => {
             <Truck size={22} aria-hidden="true" />
           </div>
           <div className="metric-body">
-            <span className="metric-value">{pickups.length}</span>
-            <span className="metric-label">Total Pickups ({pickups.filter(p => ['REQUESTED', 'SCHEDULED', 'ASSIGNED', 'ACCEPTED', 'IN_PROGRESS'].includes(p.status)).length} Active)</span>
+            <span className="metric-value">{metrics?.total_pickups ?? '—'}</span>
+            <span className="metric-label">Total Pickups ({metrics?.active_pickups ?? 0} Active)</span>
           </div>
         </div>
       </section>
@@ -580,6 +636,7 @@ export const AdminDashboard: React.FC = () => {
 
               <div className="filter-group">
                 <select
+                  aria-label="User role"
                   value={userRoleFilter}
                   onChange={e => setUserRoleFilter(e.target.value)}
                   className="filter-select"
@@ -591,6 +648,7 @@ export const AdminDashboard: React.FC = () => {
                 </select>
 
                 <select
+                  aria-label="User account status"
                   value={userActiveFilter}
                   onChange={e => setUserActiveFilter(e.target.value)}
                   className="filter-select"
@@ -692,6 +750,15 @@ export const AdminDashboard: React.FC = () => {
                 </table>
               </div>
             )}
+            {hasMoreUsers && (
+              <button
+                className="btn btn-ghost"
+                onClick={loadMoreUsers}
+                disabled={loadingMoreTab !== null}
+              >
+                {loadingMoreTab === 'users' ? 'Loading...' : 'Load more users'}
+              </button>
+            )}
           </div>
         )}
 
@@ -712,6 +779,7 @@ export const AdminDashboard: React.FC = () => {
 
               <div className="filter-group">
                 <select
+                  aria-label="Report status"
                   value={reportStatusFilter}
                   onChange={e => setReportStatusFilter(e.target.value)}
                   className="filter-select"
@@ -725,6 +793,7 @@ export const AdminDashboard: React.FC = () => {
                 </select>
 
                 <select
+                  aria-label="Waste category"
                   value={reportCategoryFilter}
                   onChange={e => setReportCategoryFilter(e.target.value)}
                   className="filter-select"
@@ -738,6 +807,7 @@ export const AdminDashboard: React.FC = () => {
                 </select>
 
                 <select
+                  aria-label="Report priority"
                   value={reportPriorityFilter}
                   onChange={e => setReportPriorityFilter(e.target.value)}
                   className="filter-select"
@@ -788,14 +858,7 @@ export const AdminDashboard: React.FC = () => {
                             <span className="loc-title">{r.location}</span>
                             <span className="loc-desc">{r.description}</span>
                             {r.image_path && (
-                              <a
-                                href={r.image_path.startsWith('http://') || r.image_path.startsWith('https://') ? r.image_path : `${API_BASE}${r.image_path}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="img-link"
-                              >
-                                <ExternalLink size={12} /> View Photo
-                              </a>
+                              <ReportPhoto reportId={r.id} token={token} className="img-link" />
                             )}
                           </div>
                         </td>
@@ -860,6 +923,15 @@ export const AdminDashboard: React.FC = () => {
                 </table>
               </div>
             )}
+            {hasMoreReports && (
+              <button
+                className="btn btn-ghost"
+                onClick={loadMoreReports}
+                disabled={loadingMoreTab !== null}
+              >
+                {loadingMoreTab === 'reports' ? 'Loading...' : 'Load more reports'}
+              </button>
+            )}
           </div>
         )}
 
@@ -880,6 +952,7 @@ export const AdminDashboard: React.FC = () => {
 
               <div className="filter-group">
                 <select
+                  aria-label="Pickup status"
                   value={pickupStatusFilter}
                   onChange={e => setPickupStatusFilter(e.target.value)}
                   className="filter-select"
@@ -988,6 +1061,15 @@ export const AdminDashboard: React.FC = () => {
                 </table>
               </div>
             )}
+            {hasMorePickups && (
+              <button
+                className="btn btn-ghost"
+                onClick={loadMorePickups}
+                disabled={loadingMoreTab !== null}
+              >
+                {loadingMoreTab === 'pickups' ? 'Loading...' : 'Load more pickups'}
+              </button>
+            )}
           </div>
         )}
 
@@ -1047,6 +1129,15 @@ export const AdminDashboard: React.FC = () => {
               emptyMessage="No system audit logs found matching the filter criteria."
               showActor={true}
             />
+            {hasMoreActivities && (
+              <button
+                className="btn btn-ghost"
+                onClick={loadMoreActivities}
+                disabled={loadingMoreTab !== null}
+              >
+                {loadingMoreTab === 'audit' ? 'Loading...' : 'Load more audit records'}
+              </button>
+            )}
           </div>
         )}
 

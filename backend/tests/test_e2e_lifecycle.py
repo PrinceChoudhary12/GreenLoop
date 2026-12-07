@@ -41,7 +41,9 @@ def _create_admin_user(db: Session, email: str = "superadmin@greenloop.org") -> 
     return admin
 
 
-def test_complete_greenloop_production_e2e_workflow(client: TestClient, db_session: Session):
+def test_complete_greenloop_production_e2e_workflow(
+    client: TestClient, db_session: Session, valid_png_bytes: bytes
+):
     """Executes the full interconnected user, collector, and admin lifecycle."""
 
     # -------------------------------------------------------------------------
@@ -73,9 +75,10 @@ def test_complete_greenloop_production_e2e_workflow(client: TestClient, db_sessi
         },
     )
     assert col_res.status_code == status.HTTP_201_CREATED
-    col_token = col_res.json()["access_token"]
-    col_id = col_res.json()["user"]["id"]
-    col_headers = {"Authorization": f"Bearer {col_token}"}
+    assert "access_token" not in col_res.json()
+    collector = db_session.query(User).filter(User.email == "bob.collector@example.com").one()
+    assert collector.is_active is False
+    col_id = collector.id
 
     # 1.3 Authenticate Admin
     _create_admin_user(db_session, "admin.ops@greenloop.org")
@@ -87,12 +90,24 @@ def test_complete_greenloop_production_e2e_workflow(client: TestClient, db_sessi
     adm_token = adm_login_res.json()["access_token"]
     adm_headers = {"Authorization": f"Bearer {adm_token}"}
 
+    approval_res = client.patch(
+        f"/api/v1/admin/users/{col_id}/status",
+        headers=adm_headers,
+        json={"is_active": True},
+    )
+    assert approval_res.status_code == status.HTTP_200_OK
+    col_login_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": "bob.collector@example.com", "password": "CollectorSecretPassword123!"},
+    )
+    assert col_login_res.status_code == status.HTTP_200_OK
+    col_token = col_login_res.json()["access_token"]
+    col_headers = {"Authorization": f"Bearer {col_token}"}
+
     # -------------------------------------------------------------------------
     # 2. Citizen Submits Waste Report with Valid PNG Image
     # -------------------------------------------------------------------------
-    fake_png = io.BytesIO(
-        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4"
-    )
+    fake_png = io.BytesIO(valid_png_bytes)
     report_res = client.post(
         "/api/v1/reports",
         data={
@@ -110,7 +125,7 @@ def test_complete_greenloop_production_e2e_workflow(client: TestClient, db_sessi
     report = report_res.json()
     report_id = report["id"]
     assert report["status"] == "SUBMITTED"
-    assert report["image_path"].startswith("/uploads/")
+    assert report["image_path"] == f'/api/v1/reports/{report["id"]}/image'
 
     # -------------------------------------------------------------------------
     # 3. Notification & Activity Log Verification

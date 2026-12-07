@@ -183,4 +183,105 @@ describe('NotificationsPage Component', () => {
       expect(screen.getByText('Report Claimed')).toBeInTheDocument();
     });
   });
+
+  it('shows an empty state when the user has no notifications', async () => {
+    vi.spyOn(notificationService, 'fetchNotifications').mockResolvedValue({
+      items: [],
+      total: 0,
+      unread_count: 0,
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider
+          value={{
+            user: mockCitizenUser,
+            token: 'fake-jwt',
+            isAuthenticated: true,
+            isLoading: false,
+            login: vi.fn(),
+            logout: vi.fn(),
+            updateUser: vi.fn(),
+          }}
+        >
+          <NotificationsPage />
+        </AuthContext.Provider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('No notifications found')).toBeInTheDocument();
+    expect(screen.getByText(/You will see updates here/)).toBeInTheDocument();
+  });
+
+  it('loads additional notification pages when requested', async () => {
+    const firstPage = Array.from({ length: 50 }, (_, index) => ({
+      ...mockNotifications[0],
+      id: 100 + index,
+      title: `Notification ${index + 1}`,
+    }));
+    const fetchSpy = vi.spyOn(notificationService, 'fetchNotifications')
+      .mockResolvedValueOnce({ items: firstPage, total: 51, unread_count: 51 })
+      .mockResolvedValueOnce({
+        items: [{ ...mockNotifications[0], id: 151, title: 'Notification 51' }],
+        total: 51,
+        unread_count: 51,
+      });
+
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider
+          value={{
+            user: mockCitizenUser,
+            token: 'fake-jwt',
+            isAuthenticated: true,
+            isLoading: false,
+            login: vi.fn(),
+            logout: vi.fn(),
+            updateUser: vi.fn(),
+          }}
+        >
+          <NotificationsPage />
+        </AuthContext.Provider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Notification 50')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Load more notifications' }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenLastCalledWith('fake-jwt', false, 50, 50);
+      expect(screen.getByText('Notification 51')).toBeInTheDocument();
+    });
+  });
+
+  it('keeps an unread card unchanged and reports failure if marking it read fails', async () => {
+    vi.spyOn(notificationService, 'fetchNotifications').mockResolvedValue({
+      items: mockNotifications,
+      total: 2,
+      unread_count: 2,
+    });
+    vi.spyOn(notificationService, 'markAsRead').mockRejectedValue(new Error('Read update failed'));
+
+    const { container } = render(
+      <MemoryRouter>
+        <AuthContext.Provider
+          value={{
+            user: mockCitizenUser,
+            token: 'fake-jwt',
+            isAuthenticated: true,
+            isLoading: false,
+            login: vi.fn(),
+            logout: vi.fn(),
+            updateUser: vi.fn(),
+          }}
+        >
+          <NotificationsPage />
+        </AuthContext.Provider>
+      </MemoryRouter>
+    );
+
+    fireEvent.click(await screen.findByText('Report Claimed'));
+    expect(await screen.findByText('Read update failed')).toBeInTheDocument();
+    expect(container.querySelectorAll('.notification-card.unread')).toHaveLength(2);
+  });
 });

@@ -1,3 +1,4 @@
+import { ReportPhoto } from '../../components/media/ReportPhoto';
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { ArrowLeft, Calendar, MapPin, Tag, Flag, Truck } from 'lucide-react';
@@ -15,7 +16,6 @@ const CATEGORY_LABELS: Record<string, string> = {
   METAL: 'Metal', E_WASTE: 'Electronic Waste', ORGANIC: 'Organic', HAZARDOUS: 'Hazardous', OTHER: 'Other',
 };
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 
 function statusForBadge(status: string): 'healthy' | 'degraded' | 'unhealthy' {
   if (status === 'RESOLVED') return 'healthy';
@@ -30,16 +30,20 @@ export const ReportDetail: React.FC = () => {
   const [report, setReport] = useState<WasteReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showPickupModal, setShowPickupModal] = useState(false);
-  const [pickupSuccessMsg, setPickupSuccessMsg] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const [pickupModalReportId, setPickupModalReportId] = useState<number | null>(null);
+  const [pickupSuccess, setPickupSuccess] = useState<{ reportId: number; pickupId: number } | null>(null);
 
   useEffect(() => {
     if (!token || !id) return;
     let isMounted = true;
 
     async function fetchReport() {
-      const numId = parseInt(id!, 10);
-      if (isNaN(numId)) {
+      const numId = Number(id);
+      setLoading(true);
+      setError(null);
+      setReport(null);
+      if (!Number.isSafeInteger(numId) || numId <= 0) {
         if (isMounted) {
           setError('Invalid report ID.');
           setLoading(false);
@@ -51,6 +55,7 @@ export const ReportDetail: React.FC = () => {
         const data = await reportService.getReport(token!, numId);
         if (isMounted) {
           setReport(data);
+          setError(null);
         }
       } catch (err) {
         if (isMounted) {
@@ -68,14 +73,19 @@ export const ReportDetail: React.FC = () => {
     return () => {
       isMounted = false;
     };
-  }, [token, id]);
+  }, [token, id, retryCount]);
 
   const handlePickupSuccess = (pickup: Pickup) => {
-    setShowPickupModal(false);
-    setPickupSuccessMsg(`Pickup request #${pickup.id} has been submitted! You can track it in My Pickups.`);
+    if (!report) return;
+    setPickupModalReportId(null);
+    setPickupSuccess({ reportId: report.id, pickupId: pickup.id });
   };
 
   const isEligibleForPickup = report && ['SUBMITTED', 'UNDER_REVIEW', 'ACCEPTED'].includes(report.status);
+  const canRetry = Boolean(id && Number.isSafeInteger(Number(id)) && Number(id) > 0);
+  const pickupSuccessMsg = report && pickupSuccess?.reportId === report.id
+    ? `Pickup request #${pickupSuccess.pickupId} has been submitted! You can track it in My Pickups.`
+    : null;
 
   if (loading) {
     return (
@@ -90,6 +100,14 @@ export const ReportDetail: React.FC = () => {
     return (
       <div className="detail-error">
         <div className="error-state" role="alert"><p>{error || 'Report not found.'}</p></div>
+        {canRetry && (
+          <button
+            className="btn btn-outline btn-md back-link"
+            onClick={() => setRetryCount(attempt => attempt + 1)}
+          >
+            Retry
+          </button>
+        )}
         <Link to="/reports" className="btn btn-outline btn-md back-link">← Back to Reports</Link>
       </div>
     );
@@ -123,10 +141,10 @@ export const ReportDetail: React.FC = () => {
             <span className="detail-id">Report #{report.id}</span>
           </div>
 
-          {isEligibleForPickup && (
+          {isEligibleForPickup && !pickupSuccessMsg && (
             <button
               className="btn btn-primary btn-request-pickup"
-              onClick={() => setShowPickupModal(true)}
+              onClick={() => setPickupModalReportId(report.id)}
             >
               <Truck size={16} />
               Request Pickup
@@ -167,21 +185,17 @@ export const ReportDetail: React.FC = () => {
         {report.image_path && (
           <div className="detail-section">
             <h2 className="detail-section-title">Photo</h2>
-            <img
-              src={report.image_path.startsWith('http://') || report.image_path.startsWith('https://') ? report.image_path : `${API_BASE}${report.image_path}`}
-              alt="Waste photo submitted with report"
-              className="detail-image"
-            />
+            <ReportPhoto reportId={report.id} token={token} className="detail-image" inline />
           </div>
         )}
       </div>
 
-      {showPickupModal && (
+      {pickupModalReportId === report.id && (
         <RequestPickupModal
           reportId={report.id}
           reportLocation={report.location}
           onSuccess={handlePickupSuccess}
-          onClose={() => setShowPickupModal(false)}
+          onClose={() => setPickupModalReportId(null)}
         />
       )}
     </div>

@@ -46,7 +46,7 @@ def get_current_user(
 
     user_repo = UserRepository(db)
     user = user_repo.get_by_id(user_id)
-    if not user:
+    if not user or user.auth_version != payload["auth_version"]:
         raise unauthorized_exception
 
     if not user.is_active:

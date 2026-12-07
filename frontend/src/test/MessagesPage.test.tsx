@@ -58,9 +58,9 @@ describe('MessagesPage Component', () => {
     vi.resetAllMocks();
   });
 
-  function renderMessagesPage() {
+  function renderMessagesPage(initialEntry = '/messages') {
     return render(
-      <MemoryRouter initialEntries={['/messages']}>
+      <MemoryRouter initialEntries={[initialEntry]}>
         <AuthContext.Provider
           value={{
             user: mockCitizenUser,
@@ -90,6 +90,7 @@ describe('MessagesPage Component', () => {
       skip: 0,
       limit: 50,
       has_more: false,
+      unread_count: 0,
     });
 
     renderMessagesPage();
@@ -121,6 +122,7 @@ describe('MessagesPage Component', () => {
       skip: 0,
       limit: 50,
       has_more: false,
+      unread_count: 0,
     });
     const sendSpy = vi.spyOn(messagingService, 'sendMessage').mockResolvedValue({
       id: 102,
@@ -192,6 +194,180 @@ describe('MessagesPage Component', () => {
     expect(createSpy).toHaveBeenCalledWith('test-jwt', {
       recipient_id: 20,
       initial_message: undefined,
+    });
+  });
+
+  it('retries a failed conversation-list request', async () => {
+    vi.spyOn(messagingService, 'fetchConversations')
+      .mockRejectedValueOnce(new Error('Network unavailable'))
+      .mockResolvedValueOnce({
+        items: mockConversations,
+        total: 1,
+        total_unread_messages: 0,
+      });
+
+    renderMessagesPage();
+
+    expect(await screen.findByText('Network unavailable')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('Marcus Collector')).toBeInTheDocument();
+  });
+
+  it('opens the conversation targeted by a message notification', async () => {
+    vi.spyOn(messagingService, 'fetchConversations').mockResolvedValue({
+      items: mockConversations,
+      total: 1,
+      total_unread_messages: 1,
+    });
+    const fetchMessagesSpy = vi.spyOn(messagingService, 'fetchMessages').mockResolvedValue({
+      items: mockMessages,
+      total: 1,
+      skip: 0,
+      limit: 50,
+      has_more: false,
+      unread_count: 0,
+    });
+
+    renderMessagesPage('/messages?conversationId=1');
+
+    expect(await screen.findByPlaceholderText('Type a message...')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(fetchMessagesSpy).toHaveBeenCalledWith('test-jwt', 1, 0, 50, true);
+    });
+  });
+
+  it('loads older messages without losing the latest page', async () => {
+    const olderMessage: MessageItem = {
+      ...mockMessages[0],
+      id: 100,
+      body: 'Earlier message',
+      created_at: new Date(Date.now() - 60_000).toISOString(),
+    };
+    const newestMessage: MessageItem = {
+      ...mockMessages[0],
+      id: 102,
+      body: 'Latest message',
+      created_at: new Date(Date.now() + 60_000).toISOString(),
+    };
+    vi.spyOn(messagingService, 'fetchConversations').mockResolvedValue({
+      items: mockConversations,
+      total: 1,
+      total_unread_messages: 0,
+    });
+    const fetchMessagesSpy = vi.spyOn(messagingService, 'fetchMessages')
+      .mockResolvedValueOnce({
+        items: [...mockMessages, newestMessage],
+        total: 3,
+        skip: 0,
+        limit: 50,
+        has_more: true,
+        unread_count: 0,
+      })
+      .mockResolvedValueOnce({
+        items: [olderMessage],
+        total: 3,
+        skip: 2,
+        limit: 50,
+        has_more: false,
+        unread_count: 0,
+      });
+
+    renderMessagesPage();
+    await screen.findByText('Marcus Collector');
+    fireEvent.click(screen.getByText('Marcus Collector'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Load older messages' }));
+
+    expect(await screen.findAllByText('Earlier message')).toHaveLength(2);
+    expect(screen.getByText('I am arriving for your plastic waste pickup.')).toBeInTheDocument();
+    expect(fetchMessagesSpy).toHaveBeenLastCalledWith('test-jwt', 1, 2, 50, true);
+  });
+
+  it('prevents a second send while the first request is pending', async () => {
+    vi.spyOn(messagingService, 'fetchConversations').mockResolvedValue({
+      items: mockConversations,
+      total: 1,
+      total_unread_messages: 0,
+    });
+    vi.spyOn(messagingService, 'fetchMessages').mockResolvedValue({
+      items: mockMessages,
+      total: 1,
+      skip: 0,
+      limit: 50,
+      has_more: false,
+      unread_count: 0,
+    });
+    let resolveSend!: (message: MessageItem) => void;
+    const sendSpy = vi.spyOn(messagingService, 'sendMessage').mockReturnValue(
+      new Promise(resolve => {
+        resolveSend = resolve;
+      }),
+    );
+
+    renderMessagesPage();
+    await screen.findByText('Marcus Collector');
+    fireEvent.click(screen.getByText('Marcus Collector'));
+    const input = await screen.findByPlaceholderText('Type a message...');
+    fireEvent.change(input, { target: { value: 'Send once' } });
+    const sendButton = screen.getByRole('button', { name: /send message/i });
+    fireEvent.click(sendButton);
+
+    await waitFor(() => expect(sendButton).toBeDisabled());
+    fireEvent.click(sendButton);
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSend({
+        id: 102,
+        conversation_id: 1,
+        sender_id: 10,
+        sender_name: 'Alex Eco',
+        sender_role: 'CITIZEN',
+        body: 'Send once',
+        is_read: false,
+        created_at: new Date().toISOString(),
+      });
+    });
+  });
+
+  it('keeps a failed message in the composer so the user can retry', async () => {
+    vi.spyOn(messagingService, 'fetchConversations').mockResolvedValue({
+      items: mockConversations,
+      total: 1,
+      total_unread_messages: 0,
+    });
+    vi.spyOn(messagingService, 'fetchMessages').mockResolvedValue({
+      items: mockMessages,
+      total: 1,
+      skip: 0,
+      limit: 50,
+      has_more: false,
+      unread_count: 0,
+    });
+    const sendSpy = vi.spyOn(messagingService, 'sendMessage')
+      .mockRejectedValueOnce(new Error('Send failed'))
+      .mockResolvedValueOnce({
+        ...mockMessages[0],
+        id: 102,
+        sender_id: mockCitizenUser.id,
+        sender_name: mockCitizenUser.name,
+        body: 'Retry this message',
+      });
+
+    renderMessagesPage();
+    await screen.findByText('Marcus Collector');
+    fireEvent.click(screen.getByText('Marcus Collector'));
+    const input = await screen.findByPlaceholderText('Type a message...');
+    fireEvent.change(input, { target: { value: 'Retry this message' } });
+    fireEvent.click(screen.getByRole('button', { name: /send message/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Send failed');
+    expect(input).toHaveValue('Retry this message');
+    fireEvent.click(screen.getByRole('button', { name: /send message/i }));
+
+    await waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledTimes(2);
+      expect(input).toHaveValue('');
     });
   });
 });

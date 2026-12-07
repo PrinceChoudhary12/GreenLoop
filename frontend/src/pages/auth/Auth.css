@@ -78,6 +78,15 @@
   color: var(--color-error-text);
 }
 
+.auth-success {
+  padding: var(--space-3) var(--space-4);
+  background-color: var(--color-success-bg);
+  border: 1px solid var(--color-success-border);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  color: var(--color-success-text);
+}
+
 .auth-form {
   display: flex;
   flex-direction: column;

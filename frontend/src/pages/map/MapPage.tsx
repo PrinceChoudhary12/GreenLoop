@@ -9,6 +9,7 @@ import {
   Layers,
   MapPin,
   Navigation,
+  Recycle,
   RefreshCw,
   ShieldCheck,
   ShieldOff,
@@ -25,12 +26,29 @@ import './MapPage.css';
 
 type FilterType = 'all' | 'report' | 'pickup' | 'collector' | 'center';
 
+function hasValidCoordinates(
+  latitude: number | null | undefined,
+  longitude: number | null | undefined,
+): boolean {
+  return (
+    latitude != null &&
+    longitude != null &&
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    latitude >= -90 &&
+    latitude <= 90 &&
+    longitude >= -180 &&
+    longitude <= 180
+  );
+}
+
 export const MapPage: React.FC = () => {
-  const { token, user } = useAuth();
+  const { token } = useAuth();
   const [points, setPoints] = useState<MapPointItem[]>([]);
   const [userLocation, setUserLocation] = useState<UserLocationResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [mapDataWarning, setMapDataWarning] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
   const [selectedPoint, setSelectedPoint] = useState<MapPointItem | null>(null);
 
@@ -53,11 +71,22 @@ export const MapPage: React.FC = () => {
     setError(null);
     try {
       const data = await locationService.fetchMapData(token);
-      setPoints(data.points || []);
-      if (data.user_location) {
-        setUserLocation(data.user_location);
-        setIsSharingActive(data.user_location.is_sharing_active);
-      }
+      const returnedPoints = data.points || [];
+      const validPoints = returnedPoints.filter(point =>
+        hasValidCoordinates(point.latitude, point.longitude),
+      );
+      setPoints(validPoints);
+      setMapDataWarning(
+        validPoints.length < returnedPoints.length
+          ? `${returnedPoints.length - validPoints.length} map marker(s) with invalid coordinates were omitted.`
+          : null,
+      );
+      setSelectedPoint(selected =>
+        selected && validPoints.some(point => point.id === selected.id) ? selected : null,
+      );
+      const currentLocation = data.user_location ?? null;
+      setUserLocation(currentLocation);
+      setIsSharingActive(Boolean(currentLocation?.is_sharing_active));
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to load map data';
       setError(message);
@@ -80,7 +109,6 @@ export const MapPage: React.FC = () => {
       const updated = await locationService.toggleLocationConsent(token, nextConsent);
       setUserLocation(updated);
       setIsSharingActive(updated.is_sharing_active);
-      localStorage.setItem('greenloop_location_consent', String(updated.is_sharing_active));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to update location consent';
       setGeoError(msg);
@@ -112,7 +140,6 @@ export const MapPage: React.FC = () => {
             );
             setUserLocation(updated);
             setIsSharingActive(true);
-            localStorage.setItem('greenloop_location_consent', 'true');
             // Refresh map data to include updated location
             await loadData();
           } catch (err: unknown) {
@@ -152,7 +179,11 @@ export const MapPage: React.FC = () => {
   const bounds = useMemo(() => {
     const allLats = points.map((p) => p.latitude);
     const allLngs = points.map((p) => p.longitude);
-    if (userLocation?.latitude && userLocation?.longitude) {
+    if (
+      userLocation?.latitude != null &&
+      userLocation.longitude != null &&
+      hasValidCoordinates(userLocation.latitude, userLocation.longitude)
+    ) {
       allLats.push(userLocation.latitude);
       allLngs.push(userLocation.longitude);
     }
@@ -212,6 +243,8 @@ export const MapPage: React.FC = () => {
         return '#f4a261'; // Orange for pickup dispatches
       case 'collector':
         return '#2a9d8f'; // Teal/Green for active collectors
+      case 'center':
+        return '#457b9d';
       default:
         return '#2d6a4f';
     }
@@ -225,6 +258,8 @@ export const MapPage: React.FC = () => {
         return <MapPin size={14} color="#ffffff" />;
       case 'collector':
         return <Truck size={14} color="#ffffff" />;
+      case 'center':
+        return <Recycle size={14} color="#ffffff" />;
       default:
         return <MapPin size={14} color="#ffffff" />;
     }
@@ -236,6 +271,7 @@ export const MapPage: React.FC = () => {
       report: points.filter((p) => p.point_type === 'report').length,
       pickup: points.filter((p) => p.point_type === 'pickup').length,
       collector: points.filter((p) => p.point_type === 'collector').length,
+      center: points.filter((p) => p.point_type === 'center').length,
     }),
     [points],
   );
@@ -249,9 +285,9 @@ export const MapPage: React.FC = () => {
             <Compass size={28} />
           </div>
           <div>
-            <h1 className="map-page-title">Live Geospatial & Dispatch Map</h1>
+            <h1 className="map-page-title">Location & Facility Map</h1>
             <p className="map-page-subtitle">
-              Monitor active waste incidents, scheduled pickup points, and verified collector dispatches in real-time.
+              A schematic SVG coordinate view, not a street map. Data loads on page open or refresh; report locations without coordinates and all pickup markers are approximate.
             </p>
           </div>
         </div>
@@ -266,6 +302,7 @@ export const MapPage: React.FC = () => {
             className={`btn ${isSharingActive ? 'btn-success' : 'btn-outline'}`}
             onClick={handleConsentToggle}
             disabled={isUpdatingConsent}
+            aria-label={isSharingActive ? 'Disable location sharing' : 'Enable location sharing'}
           >
             {isSharingActive ? <ShieldCheck size={16} /> : <ShieldOff size={16} />}
             <span>{isSharingActive ? 'Sharing Enabled' : 'Sharing Disabled'}</span>
@@ -285,8 +322,8 @@ export const MapPage: React.FC = () => {
             <strong>Location Privacy Status: {isSharingActive ? 'Opted-In' : 'Opted-Out'}</strong>
             <p>
               {isSharingActive
-                ? 'Your location sharing is active. Authorized dispatches and map updates can utilize your current coordinates.'
-                : 'Location sharing is strictly disabled. Toggle consent above to enable live routing.'}
+                ? 'Location sharing is enabled. Active collector coordinates may appear in administrator map data; other users only receive role-authorized points.'
+                : 'Your last saved position remains on your account. Opted-out collector locations are excluded from administrator map markers.'}
             </p>
           </div>
         </div>
@@ -311,6 +348,12 @@ export const MapPage: React.FC = () => {
           </button>
         </div>
       )}
+      {mapDataWarning && (
+        <div className="map-alert map-alert-warning" role="status">
+          <AlertTriangle size={18} />
+          <span>{mapDataWarning}</span>
+        </div>
+      )}
 
       {/* Map Control Bar & Filters */}
       <div className="map-controls-bar">
@@ -318,6 +361,7 @@ export const MapPage: React.FC = () => {
           <button
             className={`chip ${activeFilter === 'all' ? 'active' : ''}`}
             onClick={() => setActiveFilter('all')}
+            aria-pressed={activeFilter === 'all'}
           >
             <Filter size={14} />
             <span>All ({counts.all})</span>
@@ -325,6 +369,7 @@ export const MapPage: React.FC = () => {
           <button
             className={`chip chip-report ${activeFilter === 'report' ? 'active' : ''}`}
             onClick={() => setActiveFilter('report')}
+            aria-pressed={activeFilter === 'report'}
           >
             <AlertTriangle size={14} />
             <span>Reports ({counts.report})</span>
@@ -332,6 +377,7 @@ export const MapPage: React.FC = () => {
           <button
             className={`chip chip-pickup ${activeFilter === 'pickup' ? 'active' : ''}`}
             onClick={() => setActiveFilter('pickup')}
+            aria-pressed={activeFilter === 'pickup'}
           >
             <MapPin size={14} />
             <span>Pickups ({counts.pickup})</span>
@@ -339,9 +385,18 @@ export const MapPage: React.FC = () => {
           <button
             className={`chip chip-collector ${activeFilter === 'collector' ? 'active' : ''}`}
             onClick={() => setActiveFilter('collector')}
+            aria-pressed={activeFilter === 'collector'}
           >
             <Truck size={14} />
             <span>Collectors ({counts.collector})</span>
+          </button>
+          <button
+            className={`chip chip-center ${activeFilter === 'center' ? 'active' : ''}`}
+            onClick={() => setActiveFilter('center')}
+            aria-pressed={activeFilter === 'center'}
+          >
+            <Recycle size={14} />
+            <span>Centers ({counts.center})</span>
           </button>
         </div>
 
@@ -350,6 +405,7 @@ export const MapPage: React.FC = () => {
             className="zoom-btn"
             onClick={() => setZoomLevel((z) => Math.min(z + 0.3, 2.5))}
             title="Zoom In"
+            aria-label="Zoom in"
           >
             <ZoomIn size={16} />
           </button>
@@ -357,6 +413,7 @@ export const MapPage: React.FC = () => {
             className="zoom-btn"
             onClick={() => setZoomLevel((z) => Math.max(z - 0.3, 0.8))}
             title="Zoom Out"
+            aria-label="Zoom out"
           >
             <ZoomOut size={16} />
           </button>
@@ -367,6 +424,7 @@ export const MapPage: React.FC = () => {
               setCenterOffset({ x: 0, y: 0 });
             }}
             title="Reset View"
+            aria-label="Reset map view"
           >
             <Layers size={16} />
           </button>
@@ -411,25 +469,10 @@ export const MapPage: React.FC = () => {
               <rect width="100%" height="100%" fill="#f8faf9" />
               <rect width="100%" height="100%" fill="url(#map-grid)" />
 
-              {/* Zone / Connection guide lines between points */}
-              {filteredPoints.length > 1 && (
-                <path
-                  d={filteredPoints
-                    .map((p, idx) => {
-                      const pt = projectPoint(p.latitude, p.longitude);
-                      return `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`;
-                    })
-                    .join(' ')}
-                  fill="none"
-                  stroke="#cbd5e1"
-                  strokeWidth="1.5"
-                  strokeDasharray="4 4"
-                  opacity="0.5"
-                />
-              )}
-
               {/* Render User Location Beacon if present and valid */}
-              {userLocation?.latitude && userLocation?.longitude && (
+              {userLocation?.latitude != null &&
+                userLocation.longitude != null &&
+                hasValidCoordinates(userLocation.latitude, userLocation.longitude) && (
                 <g className="user-location-beacon">
                   {(() => {
                     const pt = projectPoint(userLocation.latitude, userLocation.longitude);
@@ -460,8 +503,17 @@ export const MapPage: React.FC = () => {
                 return (
                   <g
                     key={point.id}
-                    className={`map-marker ${point.is_stale ? 'stale' : 'live'} ${isSelected ? 'selected' : ''}`}
+                    className={`map-marker ${point.is_stale ? 'stale' : point.is_live ? 'live' : 'static'} ${isSelected ? 'selected' : ''}`}
                     onClick={() => setSelectedPoint(point)}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          setSelectedPoint(point);
+                        }
+                      }}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${point.title}${point.is_approximate ? ', approximate location' : ''}`}
                     style={{ cursor: 'pointer' }}
                   >
                     {/* Marker Ring selection aura */}
@@ -490,6 +542,11 @@ export const MapPage: React.FC = () => {
                 );
               })}
             </svg>
+            {filteredPoints.length === 0 && (
+              <div className="map-no-points" role="status">
+                No markers match the selected filter. Your location, if available, is shown separately.
+              </div>
+            )}
 
             {/* Map Legend overlay */}
             <div className="map-legend">
@@ -499,11 +556,15 @@ export const MapPage: React.FC = () => {
               </div>
               <div className="legend-item">
                 <span className="legend-dot pickup-dot"></span>
-                <span>Pickup Route</span>
+                <span>Pickup (approximate)</span>
               </div>
               <div className="legend-item">
                 <span className="legend-dot collector-dot"></span>
                 <span>Active Collector</span>
+              </div>
+              <div className="legend-item">
+                <span className="legend-dot center-dot"></span>
+                <span>Recycling Center</span>
               </div>
               <div className="legend-item">
                 <span className="legend-dot stale-dot"></span>
@@ -539,6 +600,12 @@ export const MapPage: React.FC = () => {
                   Coordinates: {selectedPoint.latitude.toFixed(4)}, {selectedPoint.longitude.toFixed(4)}
                 </span>
               </div>
+              {selectedPoint.is_approximate && (
+                <div className="meta-item" role="note">
+                  <AlertTriangle size={14} className="text-muted" />
+                  <span>Approximate display location; exact coordinates are unavailable.</span>
+                </div>
+              )}
 
               <div className="meta-item">
                 <Clock size={14} className="text-muted" />
@@ -557,10 +624,12 @@ export const MapPage: React.FC = () => {
                   <span className="badge badge-warning">
                     <AlertTriangle size={12} /> Stale Data (&gt;15m)
                   </span>
-                ) : (
+                ) : selectedPoint.is_live ? (
                   <span className="badge badge-success">
                     <UserCheck size={12} /> Live Tracking
                   </span>
+                ) : (
+                  <span className="badge">Stored Location</span>
                 )}
               </div>
             </div>
@@ -572,7 +641,7 @@ export const MapPage: React.FC = () => {
       <div className="map-role-notice">
         <ShieldCheck size={16} />
         <span>
-          Role ({user?.role || 'CITIZEN'}): Live collector GPS positions are restricted to assigned dispatch zones and authorized platform administrators.
+          Map data is role-scoped. Collector location markers are included only in administrator map data when an active collector has enabled sharing.
         </span>
       </div>
     </div>

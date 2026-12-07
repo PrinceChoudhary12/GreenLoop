@@ -2,6 +2,7 @@
 
 from typing import Any, Dict, List, Optional
 from fastapi import status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.core.exceptions import AppException
@@ -16,7 +17,9 @@ from backend.app.models.enums import (
 )
 from backend.app.models.report import WasteReport
 from backend.app.models.user import User
+from backend.app.repositories.pickup_repository import ACTIVE_PICKUP_STATUSES, PickupRepository
 from backend.app.repositories.report_repository import ReportRepository
+from backend.app.repositories.pickup_repository import PickupRepository
 from backend.app.repositories.user_repository import UserRepository
 from backend.app.schemas.admin import (
     AdminDashboardMetrics,
@@ -26,6 +29,7 @@ from backend.app.schemas.admin import (
 )
 from backend.app.services.activity_service import ActivityService
 from backend.app.services.notification_service import NotificationService
+from backend.app.services.report_service import ReportService
 
 logger = get_logger("greenloop.services.admin")
 
@@ -38,6 +42,7 @@ class AdminService:
         """Aggregate platform-wide operational KPIs for Admin Dashboard."""
         user_repo = UserRepository(db)
         report_repo = ReportRepository(db)
+        pickup_repo = PickupRepository(db)
 
         total_users = user_repo.count_users()
         total_citizens = user_repo.count_users(role=UserRole.CITIZEN)
@@ -53,6 +58,8 @@ class AdminService:
         )
         resolved = report_repo.count_reports(status=ReportStatus.RESOLVED)
         rejected = report_repo.count_reports(status=ReportStatus.REJECTED)
+        total_pickups = pickup_repo.count_by_status()
+        active_pickups = pickup_repo.count_by_statuses(ACTIVE_PICKUP_STATUSES)
 
         return AdminDashboardMetrics(
             total_users=total_users,
@@ -65,6 +72,8 @@ class AdminService:
             active_reports=active_reports,
             resolved_reports=resolved,
             rejected_reports=rejected,
+            total_pickups=total_pickups,
+            active_pickups=active_pickups,
         )
 
     @staticmethod
@@ -85,45 +94,56 @@ class AdminService:
             skip=skip,
             limit=limit,
         )
-        result = []
-        for u in users:
-            reports_cnt = len(u.reports) if hasattr(u, "reports") else 0
-            assigned_cnt = len(u.assigned_reports) if hasattr(u, "assigned_reports") else 0
-            result.append(
-                UserAdminResponse(
-                    id=u.id,
-                    name=u.name,
-                    email=u.email,
-                    role=u.role,
-                    is_active=u.is_active,
-                    created_at=u.created_at,
-                    reports_count=reports_cnt,
-                    assigned_reports_count=assigned_cnt,
-                )
+        submitted_counts, assigned_counts = ReportRepository(db).get_admin_user_report_counts(
+            [user.id for user in users]
+        )
+        return [
+            UserAdminResponse(
+                id=user.id,
+                name=user.name,
+                email=user.email,
+                role=user.role,
+                is_active=user.is_active,
+                created_at=user.created_at,
+                reports_count=submitted_counts.get(user.id, 0),
+                assigned_reports_count=assigned_counts.get(user.id, 0),
             )
-        return result
+            for user in users
+        ]
+
+    @staticmethod
+    def get_user_admin_response(db: Session, user: User) -> UserAdminResponse:
+        """Build one admin user row using authoritative aggregate counts."""
+        submitted_counts, assigned_counts = ReportRepository(db).get_admin_user_report_counts([user.id])
+        return UserAdminResponse(
+            id=user.id,
+            name=user.name,
+            email=user.email,
+            role=user.role,
+            is_active=user.is_active,
+            created_at=user.created_at,
+            reports_count=submitted_counts.get(user.id, 0),
+            assigned_reports_count=assigned_counts.get(user.id, 0),
+        )
 
     @staticmethod
     def list_collectors(db: Session) -> List[CollectorLookupItem]:
         """Fetch active collectors for administrative assignment."""
         user_repo = UserRepository(db)
         collectors = user_repo.get_collectors(active_only=True)
-        items = []
-        for c in collectors:
-            active_tasks = [
-                r for r in c.assigned_reports
-                if r.status in [ReportStatus.UNDER_REVIEW, ReportStatus.ACCEPTED]
-            ]
-            items.append(
-                CollectorLookupItem(
-                    id=c.id,
-                    name=c.name,
-                    email=c.email,
-                    is_active=c.is_active,
-                    active_tasks_count=len(active_tasks),
-                )
+        active_tasks = ReportRepository(db).get_active_assignment_counts(
+            [collector.id for collector in collectors]
+        )
+        return [
+            CollectorLookupItem(
+                id=c.id,
+                name=c.name,
+                email=c.email,
+                is_active=c.is_active,
+                active_tasks_count=active_tasks.get(c.id, 0),
             )
-        return items
+            for c in collectors
+        ]
 
     @staticmethod
     def toggle_user_active_status(
@@ -149,6 +169,46 @@ class AdminService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 error_code="ADMIN_SELF_DEACTIVATION_FORBIDDEN",
             )
+
+        if target_user.is_active and not is_active:
+            pickup_repo = PickupRepository(db)
+            if target_user.role == UserRole.CITIZEN and pickup_repo.count_active_by_user_id(target_user.id):
+                raise AppException(
+                    message="Complete or cancel active pickups before deactivating this account.",
+                    status_code=status.HTTP_409_CONFLICT,
+                    error_code="DEACTIVATION_BLOCKED_ACTIVE_PICKUPS",
+                )
+
+            if target_user.role == UserRole.COLLECTOR:
+                active_reports = ReportRepository(db).get_active_assignment_counts([target_user.id]).get(
+                    target_user.id, 0
+                )
+                active_pickups = pickup_repo.count_active_by_collector_id(target_user.id)
+                if active_reports or active_pickups:
+                    raise AppException(
+                        message="Reassign or complete active collector work before deactivating this account.",
+                        status_code=status.HTTP_409_CONFLICT,
+                        error_code="DEACTIVATION_BLOCKED_ACTIVE_ASSIGNMENTS",
+                    )
+
+        if (
+            target_user.role == UserRole.ADMIN
+            and target_user.is_active
+            and not is_active
+        ):
+            active_admin_ids = db.scalars(
+                select(User.id)
+                .where(User.role == UserRole.ADMIN, User.is_active.is_(True))
+                .order_by(User.id)
+                .with_for_update()
+            ).all()
+            db.refresh(target_user)
+            if target_user.is_active and len(active_admin_ids) <= 1:
+                raise AppException(
+                    message="The last active administrator cannot be deactivated.",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code="LAST_ACTIVE_ADMIN",
+                )
 
         old_status = target_user.is_active
         target_user.is_active = is_active
@@ -243,7 +303,7 @@ class AdminService:
         report_repo = ReportRepository(db)
         user_repo = UserRepository(db)
 
-        report = report_repo.get_by_id(report_id)
+        report = report_repo.lock_for_workflow(report_id)
         if not report:
             raise AppException(
                 message=f"Waste report #{report_id} not found.",
@@ -280,11 +340,16 @@ class AdminService:
                 error_code="REPORT_ALREADY_CLOSED",
             )
 
+        pickup = PickupRepository(db).get_active_pickup_for_report(report_id)
+        if pickup and pickup.collector_id not in (None, collector.id):
+            raise AppException("Reassign the active pickup to change its collector.", 409, "PICKUP_ASSIGNMENT_CONFLICT")
+        if report.collector_id == collector.id:
+            return report
+
         report.collector_id = collector.id
         if report.status == ReportStatus.SUBMITTED:
             report.status = ReportStatus.UNDER_REVIEW
 
-        updated = report_repo.update(report)
         logger.info(
             f"Report #{report.id} assigned to Collector #{collector.id} by Admin #{admin_user_id}"
         )
@@ -292,6 +357,7 @@ class AdminService:
         # Emit activity and notifications
         ActivityService.log_activity(
             db=db,
+            commit=False,
             action=ActivityAction.REPORT_CLAIMED,
             entity_type="report",
             entity_id=report.id,
@@ -301,6 +367,7 @@ class AdminService:
         )
         NotificationService.create_notification(
             db=db,
+            commit=False,
             user_id=report.user_id,
             notification_type=NotificationType.REPORT_CLAIMED,
             title="Report Collector Assigned",
@@ -311,6 +378,7 @@ class AdminService:
         )
         NotificationService.create_notification(
             db=db,
+            commit=False,
             user_id=collector.id,
             notification_type=NotificationType.REPORT_CLAIMED,
             title="New Report Assigned",
@@ -320,7 +388,8 @@ class AdminService:
             actor_id=admin_user_id,
         )
 
-        return updated
+        db.commit()
+        return report
 
     @staticmethod
     def override_report_status(
@@ -331,7 +400,7 @@ class AdminService:
     ) -> WasteReport:
         """Administrative override of waste report status."""
         report_repo = ReportRepository(db)
-        report = report_repo.get_by_id(report_id)
+        report = report_repo.lock_for_workflow(report_id)
 
         if not report:
             raise AppException(
@@ -341,8 +410,14 @@ class AdminService:
             )
 
         old_status = report.status
+        if old_status == new_status:
+            return report
+        if old_status in (ReportStatus.RESOLVED, ReportStatus.REJECTED):
+            raise AppException("Cannot change a closed report.", 400, "REPORT_ALREADY_CLOSED")
+        if new_status in [ReportStatus.RESOLVED, ReportStatus.REJECTED] and old_status != new_status:
+            ReportService.ensure_no_active_pickup(db, report_id)
+
         report.status = new_status
-        updated = report_repo.update(report)
         logger.info(
             f"Report #{report.id} status overridden to {new_status.value} by Admin #{admin_user_id}"
         )
@@ -350,6 +425,7 @@ class AdminService:
         if old_status != new_status:
             ActivityService.log_activity(
                 db=db,
+                commit=False,
                 action=ActivityAction.REPORT_STATUS_UPDATED,
                 entity_type="report",
                 entity_id=report.id,
@@ -359,6 +435,7 @@ class AdminService:
             )
             NotificationService.create_notification(
                 db=db,
+                commit=False,
                 user_id=report.user_id,
                 notification_type=NotificationType.REPORT_STATUS_UPDATED,
                 title=f"Report Status: {new_status.value.replace('_', ' ').title()}",
@@ -368,4 +445,5 @@ class AdminService:
                 actor_id=admin_user_id,
             )
 
-        return updated
+        db.commit()
+        return report

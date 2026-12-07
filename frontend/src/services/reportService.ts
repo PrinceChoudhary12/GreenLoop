@@ -45,8 +45,9 @@ export const reportService = {
     return data as WasteReport;
   },
 
-  async getReports(token: string): Promise<WasteReport[]> {
-    return apiFetch<WasteReport[]>(`${API_BASE}/api/v1/reports`, token);
+  async getReports(token: string, skip = 0, limit = 50): Promise<WasteReport[]> {
+    const params = new URLSearchParams({ skip: String(skip), limit: String(limit) });
+    return apiFetch<WasteReport[]>(`${API_BASE}/api/v1/reports?${params}`, token);
   },
 
   async getReport(token: string, id: number): Promise<WasteReport> {

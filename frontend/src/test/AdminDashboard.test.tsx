@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { AdminDashboard } from '../pages/admin/AdminDashboard';
@@ -29,6 +29,8 @@ const mockMetrics: AdminMetrics = {
   active_reports: 8,
   resolved_reports: 10,
   rejected_reports: 2,
+  total_pickups: 14,
+  active_pickups: 6,
 };
 
 const mockUsers: AdminUser[] = [
@@ -116,10 +118,62 @@ describe('AdminDashboard', () => {
     await waitFor(() => {
       expect(screen.getByText(/System Administration/i)).toBeInTheDocument();
       expect(screen.getByText(/Total Users/i)).toBeInTheDocument();
+      expect(screen.getByText(/Total Pickups \(6 Active\)/i)).toBeInTheDocument();
       expect(screen.getByText(/Alice Citizen/i)).toBeInTheDocument();
       expect(screen.getByText(/Bob Collector/i)).toBeInTheDocument();
       expect(screen.getByText(/User Directory/i)).toBeInTheDocument();
       expect(screen.getByText(/Platform Waste Reports/i)).toBeInTheDocument();
+    });
+    expect(activityService.fetchAdminActivity).toHaveBeenCalledWith(
+      'fake-admin-jwt',
+      expect.objectContaining({ skip: 0, limit: 50 })
+    );
+  });
+
+  it('loads the next server page of users when requested', async () => {
+    const firstPage = Array.from({ length: 50 }, (_, index): AdminUser => ({
+      ...mockUsers[0],
+      id: index + 1,
+      name: `Citizen ${index + 1}`,
+      email: `citizen${index + 1}@example.com`,
+    }));
+    const nextPage: AdminUser[] = [{ ...mockUsers[0], id: 51, name: 'Citizen 51' }];
+    const getUsersSpy = vi
+      .spyOn(adminService, 'getUsers')
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce(nextPage);
+    vi.spyOn(adminService, 'getMetrics').mockResolvedValue(mockMetrics);
+    vi.spyOn(adminService, 'getReports').mockResolvedValue(mockReports);
+    vi.spyOn(adminService, 'getCollectors').mockResolvedValue(mockCollectors);
+    vi.spyOn(pickupService, 'getAdminPickups').mockResolvedValue([]);
+    vi.spyOn(activityService, 'fetchAdminActivity').mockResolvedValue({ items: [], total: 0 });
+
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider
+          value={{
+            user: mockAdminUser,
+            token: 'fake-admin-jwt',
+            isAuthenticated: true,
+            isLoading: false,
+            login: vi.fn(),
+            logout: vi.fn(),
+          }}
+        >
+          <AdminDashboard />
+        </AuthContext.Provider>
+      </MemoryRouter>
+    );
+
+    const loadMore = await screen.findByRole('button', { name: 'Load more users' });
+    fireEvent.click(loadMore);
+
+    await waitFor(() => {
+      expect(screen.getByText('Citizen 51')).toBeInTheDocument();
+      expect(getUsersSpy).toHaveBeenLastCalledWith(
+        'fake-admin-jwt',
+        expect.objectContaining({ skip: 50, limit: 50 })
+      );
     });
   });
 });

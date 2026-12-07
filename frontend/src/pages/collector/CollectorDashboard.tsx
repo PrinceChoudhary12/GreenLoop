@@ -1,9 +1,9 @@
+import { ReportPhoto } from '../../components/media/ReportPhoto';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   Clock,
-  ExternalLink,
   Inbox,
   PackageCheck,
   RefreshCw,
@@ -22,7 +22,6 @@ import type { Pickup } from '../../types/pickup';
 import type { ActivityLogItem } from '../../types/activity';
 import './CollectorDashboard.css';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 
 const CATEGORY_LABELS: Record<string, string> = {
   GENERAL: 'General Waste',
@@ -359,15 +358,7 @@ export const CollectorDashboard: React.FC = () => {
 
                     {report.image_path && (
                       <div className="card-image-preview">
-                        <a
-                          href={report.image_path.startsWith('http://') || report.image_path.startsWith('https://') ? report.image_path : `${API_BASE}${report.image_path}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="image-link"
-                          aria-label="View citizen uploaded photo"
-                        >
-                          <ExternalLink size={14} /> View Attached Photo
-                        </a>
+                        <ReportPhoto reportId={report.id} token={token} className="image-link" />
                       </div>
                     )}
 
@@ -451,15 +442,7 @@ export const CollectorDashboard: React.FC = () => {
 
                     {report.image_path && (
                       <div className="card-image-preview">
-                        <a
-                          href={report.image_path.startsWith('http://') || report.image_path.startsWith('https://') ? report.image_path : `${API_BASE}${report.image_path}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="image-link"
-                          aria-label="View citizen uploaded photo"
-                        >
-                          <ExternalLink size={14} /> View Attached Photo
-                        </a>
+                        <ReportPhoto reportId={report.id} token={token} className="image-link" />
                       </div>
                     )}
 

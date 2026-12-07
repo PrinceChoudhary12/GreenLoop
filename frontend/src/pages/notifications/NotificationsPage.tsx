@@ -8,6 +8,7 @@ import {
   BellOff,
   Check,
   RefreshCw,
+  MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
 import { notificationService } from '../../services/notificationService';
@@ -15,24 +16,33 @@ import type { NotificationItem } from '../../types/notification';
 import './NotificationsPage.css';
 
 type CategoryFilter = 'ALL' | 'UNREAD' | 'PICKUPS' | 'REPORTS' | 'ALERTS';
+const PAGE_SIZE = 50;
 
 export const NotificationsPage: React.FC = () => {
   const { token } = useAuth();
   const navigate = useNavigate();
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [total, setTotal] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('ALL');
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadingMoreError, setLoadingMoreError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
   const loadNotifications = useCallback(async () => {
-    if (!token) return;
+    if (!token) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
+    setLoadingMoreError(null);
     try {
-      const res = await notificationService.fetchNotifications(token, false, 0, 50);
+      const res = await notificationService.fetchNotifications(token, false, 0, PAGE_SIZE);
       setNotifications(res.items);
+      setTotal(res.total);
       setUnreadCount(res.unread_count);
     } catch (err: any) {
       setError(err?.message || 'Failed to load notifications.');
@@ -42,9 +52,33 @@ export const NotificationsPage: React.FC = () => {
   }, [token]);
 
   useEffect(() => {
-    loadNotifications();
+    void loadNotifications();
   }, [loadNotifications]);
 
+  const loadMoreNotifications = useCallback(async () => {
+    if (!token || loadingMore || notifications.length >= total) return;
+
+    setLoadingMore(true);
+    setLoadingMoreError(null);
+    try {
+      const res = await notificationService.fetchNotifications(
+        token,
+        false,
+        notifications.length,
+        PAGE_SIZE,
+      );
+      setNotifications(prev => {
+        const existingIds = new Set(prev.map(item => item.id));
+        return [...prev, ...res.items.filter(item => !existingIds.has(item.id))];
+      });
+      setTotal(res.total);
+      setUnreadCount(res.unread_count);
+    } catch (err: unknown) {
+      setLoadingMoreError(err instanceof Error ? err.message : 'Failed to load more notifications.');
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, notifications.length, token, total]);
 
   const handleMarkAsRead = async (item: NotificationItem, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -55,8 +89,8 @@ export const NotificationsPage: React.FC = () => {
         prev.map(n => (n.id === item.id ? { ...n, is_read: true } : n)),
       );
       setUnreadCount(prev => Math.max(0, prev - 1));
-    } catch (err: any) {
-      setError(err?.message || 'Failed to mark notification as read.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to mark notification as read.');
     }
   };
 
@@ -68,18 +102,23 @@ export const NotificationsPage: React.FC = () => {
       setUnreadCount(0);
       setActionFeedback(`Marked ${res.marked_count ?? 'all'} notifications as read.`);
       setTimeout(() => setActionFeedback(null), 3000);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to mark all as read.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to mark all as read.');
     }
   };
 
-  const handleCardClick = (item: NotificationItem) => {
+  const handleCardClick = async (item: NotificationItem) => {
     if (token && !item.is_read) {
-      notificationService.markAsRead(token, item.id).catch(() => {});
-      setNotifications(prev =>
-        prev.map(n => (n.id === item.id ? { ...n, is_read: true } : n)),
-      );
-      setUnreadCount(prev => Math.max(0, prev - 1));
+      try {
+        await notificationService.markAsRead(token, item.id);
+        setNotifications(prev =>
+          prev.map(n => (n.id === item.id ? { ...n, is_read: true } : n)),
+        );
+        setUnreadCount(prev => Math.max(0, prev - 1));
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Failed to mark notification as read.');
+        return;
+      }
     }
 
     if (item.entity_type === 'pickup') {
@@ -88,6 +127,8 @@ export const NotificationsPage: React.FC = () => {
       navigate(`/reports/${item.entity_id}`);
     } else if (item.entity_type === 'report') {
       navigate('/dashboard');
+    } else if (item.entity_type === 'conversation' && item.entity_id) {
+      navigate(`/messages?conversationId=${item.entity_id}`);
     }
   };
 
@@ -111,6 +152,13 @@ export const NotificationsPage: React.FC = () => {
       return (
         <div className="notification-card-icon report">
           <FileText size={20} />
+        </div>
+      );
+    }
+    if (item.type === 'NEW_MESSAGE') {
+      return (
+        <div className="notification-card-icon alert">
+          <MessageSquare size={20} />
         </div>
       );
     }
@@ -253,7 +301,10 @@ export const NotificationsPage: React.FC = () => {
               role="listitem"
               tabIndex={0}
               onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === ' ') handleCardClick(item);
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  void handleCardClick(item);
+                }
               }}
               data-testid="notification-card"
             >
@@ -280,6 +331,30 @@ export const NotificationsPage: React.FC = () => {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {!loading && notifications.length < total && (
+        <div className="notifications-pagination">
+          {loadingMoreError && (
+            <div className="alert alert-danger" role="alert">
+              <span>{loadingMoreError}</span>
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={loadMoreNotifications}
+                style={{ marginLeft: '1rem', textDecoration: 'underline' }}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={loadMoreNotifications}
+            disabled={loadingMore}
+          >
+            {loadingMore ? 'Loading…' : 'Load more notifications'}
+          </button>
         </div>
       )}
     </div>

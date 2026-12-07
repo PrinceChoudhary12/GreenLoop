@@ -2,7 +2,20 @@
 
 import datetime
 from typing import List, Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from urllib.parse import urlsplit
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+def _validate_website_url(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    clean_value = value.strip()
+    if not clean_value:
+        return None
+    parsed = urlsplit(clean_value)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Website must be an absolute HTTP or HTTPS URL.")
+    return clean_value
 
 
 def _normalise_categories(v: object) -> Optional[str]:
@@ -22,8 +35,8 @@ class RecyclingCenterCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=200)
     description: Optional[str] = Field(default=None, max_length=2000)
     address: str = Field(..., min_length=5, max_length=500)
-    latitude: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
-    longitude: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    latitude: Optional[float] = Field(default=None, ge=-90.0, le=90.0, allow_inf_nan=False)
+    longitude: Optional[float] = Field(default=None, ge=-180.0, le=180.0, allow_inf_nan=False)
     phone: Optional[str] = Field(default=None, max_length=30)
     email: Optional[str] = Field(default=None, max_length=254)
     website: Optional[str] = Field(default=None, max_length=500)
@@ -45,6 +58,17 @@ class RecyclingCenterCreate(BaseModel):
     def normalise_categories(cls, v: object) -> Optional[str]:
         return _normalise_categories(v)
 
+    @field_validator("website")
+    @classmethod
+    def validate_website(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_website_url(v)
+
+    @model_validator(mode="after")
+    def validate_coordinate_pair(self) -> "RecyclingCenterCreate":
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Latitude and longitude must be provided together.")
+        return self
+
 
 class RecyclingCenterUpdate(BaseModel):
     """Partial update payload for a recycling center (admin only)."""
@@ -52,8 +76,8 @@ class RecyclingCenterUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=2, max_length=200)
     description: Optional[str] = Field(default=None, max_length=2000)
     address: Optional[str] = Field(default=None, min_length=5, max_length=500)
-    latitude: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
-    longitude: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    latitude: Optional[float] = Field(default=None, ge=-90.0, le=90.0, allow_inf_nan=False)
+    longitude: Optional[float] = Field(default=None, ge=-180.0, le=180.0, allow_inf_nan=False)
     phone: Optional[str] = Field(default=None, max_length=30)
     email: Optional[str] = Field(default=None, max_length=254)
     website: Optional[str] = Field(default=None, max_length=500)
@@ -65,6 +89,11 @@ class RecyclingCenterUpdate(BaseModel):
     @classmethod
     def normalise_categories(cls, v: object) -> Optional[str]:
         return _normalise_categories(v)
+
+    @field_validator("website")
+    @classmethod
+    def validate_website(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_website_url(v)
 
 
 class RecyclingCenterResponse(BaseModel):

@@ -84,7 +84,10 @@ def list_collectors(
     response_model=UserAdminResponse,
     status_code=status.HTTP_200_OK,
     summary="Toggle User Activation Status",
-    description="Activate or deactivate a user account. Admins cannot deactivate their own account.",
+    description=(
+        "Activate or deactivate a user account. Administrators cannot deactivate themselves "
+        "or the last active administrator; active user pickups and collector assignments must be resolved first."
+    ),
 )
 def update_user_status(
     user_id: int,
@@ -99,16 +102,7 @@ def update_user_status(
         current_admin_id=current_admin.id,
         is_active=payload.is_active,
     )
-    return UserAdminResponse(
-        id=updated.id,
-        name=updated.name,
-        email=updated.email,
-        role=updated.role,
-        is_active=updated.is_active,
-        created_at=updated.created_at,
-        reports_count=len(updated.reports) if hasattr(updated, "reports") else 0,
-        assigned_reports_count=len(updated.assigned_reports) if hasattr(updated, "assigned_reports") else 0,
-    )
+    return AdminService.get_user_admin_response(db=db, user=updated)
 
 
 @router.get(

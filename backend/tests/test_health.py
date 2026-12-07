@@ -29,3 +29,17 @@ def test_api_v1_health_check(client: TestClient):
     assert data["app_name"] == "GreenLoop"
     assert "components" in data
     assert data["components"]["database"]["status"] == "healthy"
+
+
+def test_readiness_maps_degraded_dependency_to_503(client, monkeypatch):
+    from backend.app.services.health import HealthService
+
+    original = HealthService.check_health
+    def degraded(db):
+        return original(db).model_copy(update={"status": "degraded"})
+
+    monkeypatch.setattr(HealthService, "check_health", degraded)
+    assert client.get("/health").status_code == 200
+    response = client.get("/ready")
+    assert response.status_code == 503
+    assert response.json()["status"] == "degraded"

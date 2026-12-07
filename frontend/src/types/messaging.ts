@@ -41,6 +41,7 @@ export interface MessageListResponse {
   skip: number;
   limit: number;
   has_more: boolean;
+  unread_count: number;
 }
 
 export interface UnreadMessageCountResponse {

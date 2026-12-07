@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class MessageCreate(BaseModel):
@@ -35,6 +35,7 @@ class MessageListResponse(BaseModel):
     skip: int
     limit: int
     has_more: bool
+    unread_count: int = 0
 
 
 class ParticipantResponse(BaseModel):
@@ -53,11 +54,38 @@ class ParticipantResponse(BaseModel):
 class ConversationCreate(BaseModel):
     """Payload to initiate or retrieve a direct conversation."""
 
-    recipient_id: int = Field(..., description="Target recipient user ID")
+    recipient_id: int = Field(..., gt=0, description="Target recipient user ID")
     entity_type: Optional[str] = Field(default=None, description="'report', 'pickup', or 'direct'")
-    entity_id: Optional[int] = Field(default=None, description="Related entity ID")
+    entity_id: Optional[int] = Field(default=None, gt=0, description="Related entity ID")
     title: Optional[str] = Field(default=None, max_length=200, description="Optional subject title")
     initial_message: Optional[str] = Field(default=None, max_length=2000, description="Optional first message")
+
+    @field_validator("entity_type")
+    @classmethod
+    def normalize_entity_type(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if normalized not in {"report", "pickup", "direct"}:
+            raise ValueError("Entity type must be report, pickup, or direct.")
+        return normalized
+
+    @field_validator("title")
+    @classmethod
+    def normalize_title(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return value.strip() or None
+
+    @model_validator(mode="after")
+    def validate_entity_reference(self) -> "ConversationCreate":
+        if self.entity_type in {"report", "pickup"} and self.entity_id is None:
+            raise ValueError("An entity ID is required for report or pickup conversations.")
+        if self.entity_type == "direct" and self.entity_id is not None:
+            raise ValueError("Direct conversations cannot reference an entity ID.")
+        if self.entity_type is None and self.entity_id is not None:
+            raise ValueError("An entity type is required when an entity ID is provided.")
+        return self
 
 
 class ConversationSummary(BaseModel):

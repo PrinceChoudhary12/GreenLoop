@@ -15,6 +15,10 @@ export interface TokenResponse {
   user: User;
 }
 
+export interface MessageResponse {
+  message: string;
+}
+
 export interface AuthState {
   user: User | null;
   token: string | null;

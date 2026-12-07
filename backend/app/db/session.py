@@ -29,6 +29,7 @@ engine = create_engine(
     connect_args=connect_args,
     pool_pre_ping=True,
     echo=False,
+    hide_parameters=True,
 )
 
 SessionLocal = sessionmaker(

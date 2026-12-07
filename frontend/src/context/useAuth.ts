@@ -3,15 +3,19 @@ import type { AuthState, User } from '../types/auth';
 
 export interface AuthContextValue extends AuthState {
   login: (token: string, user: User) => void;
-  logout: () => void;
+  logout: (expectedToken?: string) => void;
+  sessionError: string | null;
+  retrySession: () => void;
   /** Update the authenticated user in context (e.g. after profile edit). */
   updateUser: (user: User) => void;
 }
 
 export interface OptionalAuthContextValue extends AuthState {
   login: (token: string, user: User) => void;
-  logout: () => void;
+  logout: (expectedToken?: string) => void;
   updateUser?: (user: User) => void;
+  sessionError?: string | null;
+  retrySession?: () => void;
 }
 
 export const AuthContext = createContext<OptionalAuthContextValue | undefined>(undefined);
@@ -22,5 +26,7 @@ export function useAuth(): AuthContextValue {
   return {
     ...ctx,
     updateUser: ctx.updateUser ?? (() => {}),
+    sessionError: ctx.sessionError ?? null,
+    retrySession: ctx.retrySession ?? (() => {}),
   };
 }

@@ -1,42 +1,42 @@
 # syntax=docker/dockerfile:1
-FROM python:3.11-slim AS runtime
+FROM python:3.11-alpine AS dependencies
+
+COPY backend/requirements-runtime.txt /tmp/requirements-runtime.txt
+RUN python -m venv --without-pip /opt/venv && \
+    python -m pip --python /opt/venv install --no-cache-dir -r /tmp/requirements-runtime.txt
+
+FROM python:3.11-alpine AS runtime
 
 # Set runtime environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app
-
-# Install minimal OS dependencies for PostgreSQL client and container healthchecks
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    libpq5 \
-    && rm -rf /var/lib/apt/lists/*
-
-# Create dedicated non-root user and group
-RUN groupadd -g 10001 appgroup && \
-    useradd -u 10001 -g appgroup -s /bin/bash -m appuser
+    PYTHONPATH=/app \
+    PATH=/opt/venv/bin:$PATH \
+    UPLOAD_DIR=/app/uploads
 
 WORKDIR /app
 
-# Install Python dependencies first for optimal Docker layer caching
-COPY backend/requirements.txt /app/backend/requirements.txt
-RUN pip install --no-cache-dir -r /app/backend/requirements.txt
+RUN apk upgrade --no-cache && \
+    /usr/local/bin/python -m pip uninstall -y pip setuptools wheel && \
+    rm -rf /usr/local/lib/python3.11/ensurepip && \
+    addgroup -g 10001 -S appgroup && \
+    adduser -u 10001 -S -D -H -G appgroup appuser && \
+    install -d -m 0750 -o 10001 -g 10001 /app/uploads
 
-# Copy application source code and configuration
-COPY backend /app/backend
+COPY --from=dependencies /opt/venv /opt/venv
+COPY backend/app/ /app/backend/app/
+COPY backend/alembic/ /app/backend/alembic/
+COPY backend/alembic.ini /app/backend/alembic.ini
 COPY alembic.ini /app/alembic.ini
-
-# Create persistent uploads directory and set permissions
-RUN mkdir -p /app/uploads && \
-    chmod +x /app/backend/entrypoint.sh && \
-    chown -R appuser:appgroup /app
+COPY backend/scripts/check_health.py backend/scripts/create_admin.py backend/scripts/run_migrations.py /app/backend/scripts/
+COPY --chmod=0555 backend/entrypoint.sh /app/backend/entrypoint.sh
 
 # Switch to non-root execution
 USER appuser
 
 # Container healthcheck targeting root health probe
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:8000/health || exit 1
+HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["python", "-m", "backend.scripts.check_health"]
 
 EXPOSE 8000
 

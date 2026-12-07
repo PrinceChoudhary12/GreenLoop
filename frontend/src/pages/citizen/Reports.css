@@ -25,10 +25,17 @@
 }
 
 .reports-table-wrap {
+  position: relative;
   overflow-x: auto;
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-lg);
   background-color: var(--color-surface-card);
+}
+
+.reports-pagination {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-4);
 }
 
 .reports-table {

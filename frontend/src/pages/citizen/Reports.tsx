@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Plus, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
@@ -7,6 +7,8 @@ import { StatusBadge } from '../../components/common/StatusBadge';
 import { PriorityBadge } from '../../components/common/PriorityBadge';
 import type { WasteReport } from '../../types/report';
 import './Reports.css';
+
+const PAGE_SIZE = 50;
 
 const CATEGORY_LABELS: Record<string, string> = {
   GENERAL: 'General Waste', PLASTIC: 'Plastic', PAPER: 'Paper', GLASS: 'Glass',
@@ -23,45 +25,83 @@ export const Reports: React.FC = () => {
   const { token } = useAuth();
   const [reports, setReports] = useState<WasteReport[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const latestRequest = useRef(0);
 
-  const loadReports = useCallback(async () => {
-    if (!token) return;
-    setLoading(true);
-    setError(null);
-    try {
-      setReports(await reportService.getReports(token));
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to load reports.');
-    } finally {
+  const loadReports = useCallback(async (skip = 0, append = false) => {
+    const requestId = ++latestRequest.current;
+    if (!token) {
+      setReports([]);
       setLoading(false);
+      setHasMore(false);
+      return;
+    }
+
+    if (append) {
+      setLoadingMore(true);
+      setLoadMoreError(null);
+    } else {
+      setLoading(true);
+      setError(null);
+      setLoadMoreError(null);
+    }
+
+    try {
+      const page = await reportService.getReports(token, skip, PAGE_SIZE);
+      if (requestId === latestRequest.current) {
+        setReports(currentReports => append ? [...currentReports, ...page] : page);
+        setHasMore(page.length === PAGE_SIZE);
+      }
+    } catch (err: unknown) {
+      if (requestId === latestRequest.current) {
+        const message = err instanceof Error ? err.message : 'Failed to load reports.';
+        if (append) {
+          setLoadMoreError(message);
+        } else {
+          setError(message);
+        }
+      }
+    } finally {
+      if (requestId === latestRequest.current) {
+        if (append) {
+          setLoadingMore(false);
+        } else {
+          setLoading(false);
+        }
+      }
     }
   }, [token]);
 
   useEffect(() => {
-    if (!token) return;
     let isMounted = true;
-    reportService
-      .getReports(token)
-      .then(data => {
-        if (isMounted) {
-          setReports(data);
+    if (!token) return;
+
+    const requestId = ++latestRequest.current;
+    reportService.getReports(token, 0, PAGE_SIZE)
+      .then(page => {
+        if (isMounted && requestId === latestRequest.current) {
+          setReports(page);
+          setHasMore(page.length === PAGE_SIZE);
           setError(null);
         }
       })
-      .catch(err => {
-        if (isMounted) {
+      .catch((err: unknown) => {
+        if (isMounted && requestId === latestRequest.current) {
           setError(err instanceof Error ? err.message : 'Failed to load reports.');
         }
       })
       .finally(() => {
-        if (isMounted) {
+        if (isMounted && requestId === latestRequest.current) {
           setLoading(false);
         }
       });
 
     return () => {
       isMounted = false;
+      latestRequest.current += 1;
     };
   }, [token]);
 
@@ -73,7 +113,7 @@ export const Reports: React.FC = () => {
           <p className="page-subtitle">All waste reports you have submitted to GreenLoop.</p>
         </div>
         <div className="reports-actions">
-          <button className="btn btn-ghost btn-sm" onClick={loadReports} disabled={loading} aria-label="Refresh reports">
+          <button className="btn btn-ghost btn-sm" onClick={() => void loadReports()} disabled={loading || loadingMore} aria-label="Refresh reports">
             <RefreshCw size={14} className={loading ? 'spin' : ''} />
           </button>
           <Link to="/report-waste" className="btn btn-primary btn-md reports-cta">
@@ -91,7 +131,10 @@ export const Reports: React.FC = () => {
       )}
 
       {!loading && error && (
-        <div className="error-state" role="alert"><p>{error}</p></div>
+        <div className="error-state" role="alert">
+          <p>{error}</p>
+          <button className="btn btn-ghost btn-sm" onClick={() => void loadReports()}>Retry</button>
+        </div>
       )}
 
       {!loading && !error && reports.length === 0 && (
@@ -133,6 +176,22 @@ export const Reports: React.FC = () => {
               ))}
             </tbody>
           </table>
+          {loadMoreError && (
+            <div className="error-state" role="alert">
+              <p>{loadMoreError}</p>
+            </div>
+          )}
+          {hasMore && (
+            <div className="reports-pagination">
+              <button
+                className="btn btn-ghost btn-md"
+                onClick={() => void loadReports(reports.length, true)}
+                disabled={loadingMore}
+              >
+                {loadingMore ? 'Loading...' : loadMoreError ? 'Retry loading more' : 'Load more reports'}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

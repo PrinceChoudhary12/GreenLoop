@@ -1,8 +1,10 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ProfilePage } from '../pages/profile/ProfilePage';
 import { AuthContext } from '../context/useAuth';
+import { AuthProvider } from '../context/AuthContext';
+import { ProtectedRoute } from '../components/auth/ProtectedRoute';
 import { ThemeProvider } from '../context/ThemeContext';
 import { authService } from '../services/authService';
 import type { User } from '../types/auth';
@@ -11,6 +13,7 @@ vi.mock('../services/authService', () => ({
   authService: {
     updateProfile: vi.fn(),
     changePassword: vi.fn(),
+    getMe: vi.fn(),
   },
 }));
 
@@ -28,15 +31,16 @@ describe('Platform UI 2.0 — Phase 3 Profile & Security Page', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
   });
 
-  function renderProfilePage() {
+  function renderProfilePage(profileUser: User = mockUser) {
     return render(
       <MemoryRouter initialEntries={['/profile']}>
         <ThemeProvider>
           <AuthContext.Provider
             value={{
-              user: mockUser,
+              user: profileUser,
               token: 'test-token',
               isAuthenticated: true,
               isLoading: false,
@@ -58,14 +62,36 @@ describe('Platform UI 2.0 — Phase 3 Profile & Security Page', () => {
     expect(screen.getAllByText('Alex Eco').length).toBeGreaterThan(0);
     expect(screen.getAllByText('alex@greenloop.local').length).toBeGreaterThan(0);
     expect(screen.getAllByText('CITIZEN').length).toBeGreaterThan(0);
+    expect(screen.getByText('Active', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('Verified & Active')).not.toBeInTheDocument();
   });
 
-  it('allows opening change password modal and changing password', async () => {
-    vi.mocked(authService.changePassword).mockResolvedValueOnce();
+  it.each(['COLLECTOR', 'ADMIN'] as const)('renders the same self-profile for %s accounts', role => {
+    renderProfilePage({ ...mockUser, role });
+    expect(screen.getAllByText(role).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Alex Eco').length).toBeGreaterThan(0);
+  });
 
-    const { container } = renderProfilePage();
+  it('changes the password, clears the revoked token and redirects to sign in', async () => {
+    vi.mocked(authService.changePassword).mockResolvedValueOnce();
+    vi.mocked(authService.getMe).mockResolvedValueOnce(mockUser);
+    localStorage.setItem('greenloop_token', 'test-token');
+
+    const { container } = render(
+      <MemoryRouter initialEntries={['/profile']}>
+        <ThemeProvider>
+          <AuthProvider>
+            <Routes>
+              <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
+              <Route path="/login" element={<h1>Sign-in page</h1>} />
+            </Routes>
+          </AuthProvider>
+        </ThemeProvider>
+      </MemoryRouter>
+    );
 
     // Click Change Password trigger button using ID
+    await screen.findByRole('button', { name: 'Change Password' });
     const triggerBtn = container.querySelector('#profile-change-password-btn');
     expect(triggerBtn).not.toBeNull();
     fireEvent.click(triggerBtn!);
@@ -92,6 +118,8 @@ describe('Platform UI 2.0 — Phase 3 Profile & Security Page', () => {
         new_password_confirm: 'NewSecret123',
       });
     });
+    expect(await screen.findByRole('heading', { name: 'Sign-in page' })).toBeInTheDocument();
+    expect(localStorage.getItem('greenloop_token')).toBeNull();
   });
 
   it('handles profile name editing and calls updateUser', async () => {
@@ -115,5 +143,38 @@ describe('Platform UI 2.0 — Phase 3 Profile & Security Page', () => {
       });
       expect(updateUserMock).toHaveBeenCalledWith(updatedUser);
     });
+  });
+
+  it('rejects a name that becomes too short after trimming', async () => {
+    renderProfilePage();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByDisplayValue('Alex Eco'), { target: { value: ' a ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText('Name must be at least 2 characters.')).toBeInTheDocument();
+    expect(authService.updateProfile).not.toHaveBeenCalled();
+  });
+
+  it('shows password-change API errors without closing the modal', async () => {
+    vi.mocked(authService.changePassword).mockRejectedValueOnce(
+      new Error('Incorrect current password.')
+    );
+    renderProfilePage();
+    fireEvent.click(screen.getByRole('button', { name: 'Change Password' }));
+    fireEvent.change(screen.getByLabelText('Current Password'), {
+      target: { value: 'IncorrectPassword123!' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: 'NewPassword456!' },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: 'NewPassword456!' },
+    });
+    fireEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Change Password' })
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Incorrect current password.');
+    expect(screen.getByRole('heading', { name: 'Change Password' })).toBeInTheDocument();
   });
 });

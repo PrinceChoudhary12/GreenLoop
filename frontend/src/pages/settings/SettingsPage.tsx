@@ -158,12 +158,13 @@ export const SettingsPage: React.FC = () => {
   };
   const handleEditNameCancel = () => { setEditingName(false); setNameError(null); };
   const handleSaveName = async () => {
+    if (!token) { setNameError('Your session has expired. Please sign in again.'); return; }
     const trimmed = nameInput.trim();
     if (!trimmed || trimmed.length < 2) { setNameError('Name must be at least 2 characters.'); return; }
     if (trimmed.length > 100) { setNameError('Name must be 100 characters or less.'); return; }
     setNameSaving(true); setNameError(null);
     try {
-      const updated = await authService.updateProfile(token!, { name: trimmed });
+      const updated = await authService.updateProfile(token, { name: trimmed });
       updateUser(updated);
       setEditingName(false);
       setNameSuccess(true);
@@ -535,8 +536,12 @@ export const SettingsPage: React.FC = () => {
                   <div className="field-group">
                     <label className="field-label">Account Status</label>
                     <div className="field-value">
-                      <CheckCircle size={14} style={{ color: '#10b981' }} />
-                      Verified Active
+                      {user?.is_active ? (
+                        <CheckCircle size={14} style={{ color: '#10b981' }} />
+                      ) : (
+                        <AlertCircle size={14} style={{ color: 'var(--color-error)' }} />
+                      )}
+                      {user?.is_active ? 'Active' : 'Inactive'}
                     </div>
                   </div>
                 </div>
@@ -668,7 +673,7 @@ export const SettingsPage: React.FC = () => {
                       <span>Secured token-based session for authenticated platform operations.</span>
                     </div>
                   </div>
-                  <button className="btn btn-ghost btn-sm logout-btn" onClick={logout}>
+                  <button className="btn btn-ghost btn-sm logout-btn" onClick={() => logout()}>
                     <LogOut size={14} />
                     <span>Sign Out Current Session</span>
                   </button>

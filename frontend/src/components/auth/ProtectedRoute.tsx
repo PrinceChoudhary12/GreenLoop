@@ -9,7 +9,7 @@ interface ProtectedRouteProps {
 }
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles }) => {
-  const { user, isAuthenticated, isLoading } = useAuth();
+  const { user, isAuthenticated, isLoading, sessionError, retrySession, logout } = useAuth();
   const location = useLocation();
 
   if (isLoading) {
@@ -17,6 +17,20 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowe
       <div className="auth-loading-screen" aria-live="polite">
         <div className="auth-loading-spinner" />
         <p>Verifying session...</p>
+      </div>
+    );
+  }
+
+  if (sessionError) {
+    return (
+      <div className="auth-loading-screen" role="alert" aria-live="polite">
+        <p>{sessionError}</p>
+        <button className="btn btn-primary" onClick={retrySession}>
+          Retry session check
+        </button>
+        <button className="btn btn-ghost" onClick={() => logout()}>
+          Go to sign in
+        </button>
       </div>
     );
   }

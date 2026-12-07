@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   MessageSquare,
   Send,
@@ -37,17 +38,36 @@ function formatTime(isoDate?: string): string {
   }
 }
 
+function mergeMessages(existing: MessageItem[], incoming: MessageItem[]): MessageItem[] {
+  const messagesById = new Map(existing.map(message => [message.id, message]));
+  incoming.forEach(message => messagesById.set(message.id, message));
+  return Array.from(messagesById.values()).sort(
+    (left, right) =>
+      new Date(left.created_at).getTime() - new Date(right.created_at).getTime()
+      || left.id - right.id,
+  );
+}
+
+const PAGE_SIZE = 50;
+
 export const MessagesPage: React.FC = () => {
   const { token, user } = useAuth();
+  const [searchParams] = useSearchParams();
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [activeConvId, setActiveConvId] = useState<number | null>(null);
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [composerText, setComposerText] = useState<string>('');
 
   const [loadingConvs, setLoadingConvs] = useState<boolean>(true);
+  const [loadingMoreConvs, setLoadingMoreConvs] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState<boolean>(false);
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  const [hasMoreConversations, setHasMoreConversations] = useState(false);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [sending, setSending] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
+  const [conversationError, setConversationError] = useState<string | null>(null);
+  const [messageError, setMessageError] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   // New Chat Modal state
   const [showNewModal, setShowNewModal] = useState<boolean>(false);
@@ -57,6 +77,17 @@ export const MessagesPage: React.FC = () => {
   const [modalError, setModalError] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const conversationRequestRef = useRef(0);
+  const messageRequestRef = useRef(0);
+  const activeConversationRef = useRef<number | null>(null);
+  const messageBusyRef = useRef(false);
+  const messagesRef = useRef<MessageItem[]>([]);
+  const preserveScrollRef = useRef(false);
+
+  const updateMessages = useCallback((nextMessages: MessageItem[]) => {
+    messagesRef.current = nextMessages;
+    setMessages(nextMessages);
+  }, []);
 
   const scrollToBottom = () => {
     if (messagesEndRef.current && typeof messagesEndRef.current.scrollIntoView === 'function') {
@@ -64,83 +95,190 @@ export const MessagesPage: React.FC = () => {
     }
   };
 
-  const loadConversations = useCallback(async () => {
-    if (!token) return;
-    try {
-      const res = await messagingService.fetchConversations(token);
-      setConversations(res.items);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load conversations.');
-    } finally {
+  const loadConversations = useCallback(async (skip = 0, append = false) => {
+    const requestId = ++conversationRequestRef.current;
+    if (!token) {
+      setConversations([]);
       setLoadingConvs(false);
+      setHasMoreConversations(false);
+      return;
+    }
+
+    if (append) setLoadingMoreConvs(true);
+    else setLoadingConvs(true);
+    setConversationError(null);
+
+    try {
+      const res = await messagingService.fetchConversations(token, skip, PAGE_SIZE);
+      if (requestId === conversationRequestRef.current) {
+        setConversations(current => {
+          if (!append) return res.items;
+          const currentIds = new Set(current.map(conversation => conversation.id));
+          return [...current, ...res.items.filter(conversation => !currentIds.has(conversation.id))];
+        });
+        setHasMoreConversations(skip + res.items.length < res.total);
+      }
+    } catch (err: any) {
+      if (requestId === conversationRequestRef.current) {
+        setConversationError(err?.message || 'Failed to load conversations.');
+      }
+    } finally {
+      if (requestId === conversationRequestRef.current) {
+        if (append) setLoadingMoreConvs(false);
+        else setLoadingConvs(false);
+      }
     }
   }, [token]);
 
-  const loadMessages = useCallback(async (convId: number) => {
+  const loadMessages = useCallback(async (
+    convId: number,
+    skip = 0,
+    append = false,
+    background = false,
+  ) => {
     if (!token) return;
-    setLoadingMessages(true);
-    try {
-      const res = await messagingService.fetchMessages(token, convId, 0, 50);
-      setMessages(res.items);
-      // Mark as read in state
-      setConversations(prev =>
-        prev.map(c => (c.id === convId ? { ...c, unread_count: 0 } : c)),
-      );
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load messages.');
-    } finally {
-      setLoadingMessages(false);
+    if (messageBusyRef.current) return;
+    messageBusyRef.current = true;
+    const requestId = ++messageRequestRef.current;
+    if (!background) {
+      if (append) setLoadingOlderMessages(true);
+      else {
+        setLoadingMessages(true);
+        updateMessages([]);
+      }
+      setMessageError(null);
     }
-  }, [token]);
+
+    try {
+      const res = await messagingService.fetchMessages(token, convId, skip, PAGE_SIZE, true);
+      if (requestId === messageRequestRef.current && activeConversationRef.current === convId) {
+        const nextMessages = append || background
+          ? mergeMessages(messagesRef.current, res.items)
+          : res.items;
+        if (append) preserveScrollRef.current = true;
+        updateMessages(nextMessages);
+        setHasMoreMessages(nextMessages.length < res.total);
+        setMessageError(null);
+        setConversations(prev => prev.map(conversation => (
+          conversation.id === convId
+            ? {
+                ...conversation,
+                unread_count: res.unread_count,
+                ...(res.items.length > 0
+                  ? { last_message: res.items[res.items.length - 1], updated_at: res.items[res.items.length - 1].created_at }
+                  : {}),
+              }
+            : conversation
+        )));
+      }
+    } catch (err: any) {
+      if (requestId === messageRequestRef.current && activeConversationRef.current === convId) {
+        setMessageError(err?.message || 'Failed to load messages.');
+      }
+    } finally {
+      if (requestId === messageRequestRef.current) {
+        messageBusyRef.current = false;
+        if (!background) {
+          if (append) setLoadingOlderMessages(false);
+          else setLoadingMessages(false);
+        }
+      }
+    }
+  }, [token, updateMessages]);
 
   // Initial load
   useEffect(() => {
-    loadConversations();
+    void loadConversations();
+    return () => {
+      conversationRequestRef.current += 1;
+    };
   }, [loadConversations]);
 
-  // Active conversation message polling (every 8s)
+  // REST polling refreshes the latest page; no WebSocket connection is used.
   useEffect(() => {
     if (!activeConvId || !token) return;
-    loadMessages(activeConvId);
+    void loadMessages(activeConvId);
 
     const interval = setInterval(() => {
-      messagingService
-        .fetchMessages(token, activeConvId, 0, 50)
-        .then(res => setMessages(res.items))
-        .catch(() => {});
+      void loadMessages(activeConvId, 0, false, true);
     }, 8000);
 
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      messageRequestRef.current += 1;
+      messageBusyRef.current = false;
+    };
   }, [activeConvId, token, loadMessages]);
 
   useEffect(() => {
+    if (preserveScrollRef.current) {
+      preserveScrollRef.current = false;
+      return;
+    }
     scrollToBottom();
   }, [messages]);
 
-  const handleSelectConv = (convId: number) => {
+  const handleSelectConv = useCallback((convId: number) => {
+    activeConversationRef.current = convId;
+    messageRequestRef.current += 1;
+    messageBusyRef.current = false;
+    updateMessages([]);
+    setHasMoreMessages(false);
+    setMessageError(null);
+    setSendError(null);
     setActiveConvId(convId);
+  }, [updateMessages]);
+
+  useEffect(() => {
+    const conversationId = Number(searchParams.get('conversationId'));
+    if (
+      !loadingConvs
+      && Number.isSafeInteger(conversationId)
+      && conversationId > 0
+      && conversations.some(conversation => conversation.id === conversationId)
+      && activeConvId !== conversationId
+    ) {
+      handleSelectConv(conversationId);
+    }
+  }, [activeConvId, conversations, handleSelectConv, loadingConvs, searchParams]);
+
+  const handleBackToConversations = () => {
+    activeConversationRef.current = null;
+    messageRequestRef.current += 1;
+    messageBusyRef.current = false;
+    setActiveConvId(null);
+    updateMessages([]);
+  };
+
+  const handleLoadOlderMessages = () => {
+    if (activeConvId) {
+      void loadMessages(activeConvId, messagesRef.current.length, true);
+    }
   };
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     const body = composerText.trim();
-    if (!token || !activeConvId || !body || sending) return;
+    const conversationId = activeConvId;
+    if (!token || !conversationId || !body || sending) return;
 
     setSending(true);
+    setSendError(null);
     try {
-      const newMsg = await messagingService.sendMessage(token, activeConvId, body);
-      setMessages(prev => [...prev, newMsg]);
+      const newMsg = await messagingService.sendMessage(token, conversationId, body);
+      if (activeConversationRef.current !== conversationId) return;
+      updateMessages(mergeMessages(messagesRef.current, [newMsg]));
       setComposerText('');
       // Update snippet in conversation list
       setConversations(prev =>
         prev.map(c =>
-          c.id === activeConvId
+          c.id === conversationId
             ? { ...c, last_message: newMsg, updated_at: newMsg.created_at }
             : c,
         ),
       );
     } catch (err: any) {
-      setError(err?.message || 'Failed to send message.');
+      setSendError(err?.message || 'Failed to send message.');
     } finally {
       setSending(false);
     }
@@ -148,8 +286,8 @@ export const MessagesPage: React.FC = () => {
 
   const handleCreateChat = async (e: React.FormEvent) => {
     e.preventDefault();
-    const rId = parseInt(recipientIdInput, 10);
-    if (!token || isNaN(rId) || rId <= 0 || creatingChat) return;
+    const rId = Number(recipientIdInput);
+    if (!token || !Number.isSafeInteger(rId) || rId <= 0 || creatingChat) return;
 
     setCreatingChat(true);
     setModalError(null);
@@ -161,8 +299,9 @@ export const MessagesPage: React.FC = () => {
       setShowNewModal(false);
       setRecipientIdInput('');
       setInitialMsgInput('');
+      setConversations(current => [conv, ...current.filter(item => item.id !== conv.id)]);
       await loadConversations();
-      setActiveConvId(conv.id);
+      handleSelectConv(conv.id);
     } catch (err: any) {
       setModalError(err?.message || 'Failed to initiate conversation.');
     } finally {
@@ -196,12 +335,12 @@ export const MessagesPage: React.FC = () => {
         </div>
       </div>
 
-      {error && (
+      {conversationError && (
         <div className="alert alert-danger" style={{ marginBottom: '1rem' }} role="alert">
           <AlertCircle size={16} style={{ marginRight: '6px' }} />
-          <span>{error}</span>
-          <button className="btn btn-ghost btn-sm" onClick={() => setError(null)} style={{ marginLeft: 'auto' }}>
-            Dismiss
+          <span>{conversationError}</span>
+          <button className="btn btn-ghost btn-sm" onClick={() => void loadConversations()} style={{ marginLeft: 'auto' }}>
+            Retry
           </button>
         </div>
       )}
@@ -221,7 +360,7 @@ export const MessagesPage: React.FC = () => {
               <div style={{ padding: '2rem', textAlign: 'center', color: '#94a3b8' }}>
                 Loading conversations...
               </div>
-            ) : conversations.length === 0 ? (
+            ) : conversationError && conversations.length === 0 ? null : conversations.length === 0 ? (
               <div style={{ padding: '2rem', textAlign: 'center', color: '#94a3b8', fontSize: '0.875rem' }}>
                 No active conversations yet. Click "New Chat" to start messaging.
               </div>
@@ -259,6 +398,16 @@ export const MessagesPage: React.FC = () => {
                 );
               })
             )}
+            {!loadingConvs && hasMoreConversations && (
+              <button
+                type="button"
+                className="messages-load-more"
+                onClick={() => void loadConversations(conversations.length, true)}
+                disabled={loadingMoreConvs}
+              >
+                {loadingMoreConvs ? 'Loading...' : 'Load more conversations'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -271,7 +420,7 @@ export const MessagesPage: React.FC = () => {
                 <div className="chat-header-info">
                   <button
                     className="btn btn-ghost btn-sm mobile-back-btn"
-                    onClick={() => setActiveConvId(null)}
+                    onClick={handleBackToConversations}
                     aria-label="Back to conversations"
                   >
                     <ArrowLeft size={18} />
@@ -290,44 +439,80 @@ export const MessagesPage: React.FC = () => {
 
               {/* Message Stream */}
               <div className="messages-stream" role="log" aria-label="Message stream">
+                {messageError && (
+                  <div className="alert alert-danger messages-inline-error" role="alert">
+                    <span>{messageError}</span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => activeConvId && void loadMessages(activeConvId)}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
                 {loadingMessages ? (
                   <div style={{ textAlign: 'center', padding: '2rem', color: '#94a3b8' }}>
                     Loading message history...
                   </div>
-                ) : messages.length === 0 ? (
+                ) : messages.length === 0 && messageError ? null : messages.length === 0 ? (
                   <div className="messages-empty-pane">
                     <MessageSquare size={36} />
                     <p>No messages in this conversation yet. Send a message to start chatting.</p>
                   </div>
                 ) : (
-                  messages.map(msg => {
-                    const isMine = msg.sender_id === user?.id;
-                    return (
-                      <div
-                        key={msg.id}
-                        className={`message-bubble-wrap ${isMine ? 'sent' : 'received'}`}
-                        data-testid="message-bubble"
+                  <>
+                    {hasMoreMessages && (
+                      <button
+                        type="button"
+                        className="messages-load-older"
+                        onClick={handleLoadOlderMessages}
+                        disabled={loadingOlderMessages}
                       >
-                        {!isMine && <span className="message-sender-tag">{msg.sender_name}</span>}
-                        <div className="message-bubble">
-                          <div>{msg.body}</div>
-                          <div className="message-meta">
-                            <span>{formatTime(msg.created_at)}</span>
-                            {isMine && (
-                              <span>
-                                {msg.is_read ? <CheckCheck size={12} /> : <Check size={12} />}
-                              </span>
-                            )}
+                        {loadingOlderMessages ? 'Loading earlier messages...' : 'Load older messages'}
+                      </button>
+                    )}
+                    {messages.map(msg => {
+                      const isMine = msg.sender_id === user?.id;
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`message-bubble-wrap ${isMine ? 'sent' : 'received'}`}
+                          data-testid="message-bubble"
+                        >
+                          {!isMine && <span className="message-sender-tag">{msg.sender_name}</span>}
+                          <div className="message-bubble">
+                            <div>{msg.body}</div>
+                            <div className="message-meta">
+                              <span>{formatTime(msg.created_at)}</span>
+                              {isMine && (
+                                <span>
+                                  {msg.is_read ? <CheckCheck size={12} /> : <Check size={12} />}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    );
-                  })
+                      );
+                    })}
+                  </>
                 )}
                 <div ref={messagesEndRef} />
               </div>
 
               {/* Message Composer */}
+              {sendError && (
+                <div className="alert alert-danger messages-inline-error" role="alert">
+                  <span>{sendError}</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setSendError(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
               <form className="messages-composer" onSubmit={handleSendMessage}>
                 <input
                   type="text"
@@ -413,6 +598,7 @@ export const MessagesPage: React.FC = () => {
                   placeholder="Type an optional initial message..."
                   value={initialMsgInput}
                   onChange={e => setInitialMsgInput(e.target.value)}
+                  maxLength={2000}
                 />
               </div>
 

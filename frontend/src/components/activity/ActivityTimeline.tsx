@@ -136,10 +136,10 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
   };
 
   return (
-    <div className="activity-timeline" role="feed" aria-label="Activity timeline stream">
-      <div className="timeline-items-wrapper">
+    <div className="activity-timeline" aria-label="Activity timeline">
+      <div className="timeline-items-wrapper" role="list">
         {activities.map(item => (
-          <div key={item.id} className="activity-timeline-item" data-testid="activity-item">
+          <div key={item.id} className="activity-timeline-item" data-testid="activity-item" role="listitem">
             {getActionIcon(item.action)}
             <div className="activity-card">
               <div className="activity-card-header">

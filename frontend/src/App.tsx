@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/layout/Layout';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
@@ -10,9 +10,6 @@ import { Reports } from './pages/citizen/Reports';
 import { Pickups } from './pages/citizen/Pickups';
 import { ReportWaste } from './pages/citizen/ReportWaste';
 import { ReportDetail } from './pages/citizen/ReportDetail';
-import { CollectorDashboard } from './pages/collector/CollectorDashboard';
-import { AdminDashboard } from './pages/admin/AdminDashboard';
-import { AdminAnalytics } from './pages/admin/AdminAnalytics';
 import { NotificationsPage } from './pages/notifications/NotificationsPage';
 import { ActivityPage } from './pages/activity/ActivityPage';
 import { MessagesPage } from './pages/messages/MessagesPage';
@@ -24,6 +21,12 @@ import { RewardsPage } from './pages/rewards/RewardsPage';
 import { RecyclingCenters } from './pages/citizen/RecyclingCenters';
 import { fetchHealth } from './services/api';
 import type { HealthResponse, HealthStatus } from './types/health';
+
+const CollectorDashboard = lazy(() => import('./pages/collector/CollectorDashboard').then(module => ({ default: module.CollectorDashboard })));
+
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard').then(module => ({ default: module.AdminDashboard })));
+
+const AdminAnalytics = lazy(() => import('./pages/admin/AdminAnalytics').then(module => ({ default: module.AdminAnalytics })));
 
 export const App: React.FC = () => {
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -142,7 +145,9 @@ export const App: React.FC = () => {
         element={
           <ProtectedRoute allowedRoles={['COLLECTOR']}>
             <Layout systemStatus={systemStatus}>
-              <CollectorDashboard />
+              <Suspense fallback={<p role="status">Loading…</p>}>
+                <CollectorDashboard />
+              </Suspense>
             </Layout>
           </ProtectedRoute>
         }
@@ -152,7 +157,9 @@ export const App: React.FC = () => {
         element={
           <ProtectedRoute allowedRoles={['ADMIN']}>
             <Layout systemStatus={systemStatus}>
-              <AdminDashboard />
+              <Suspense fallback={<p role="status">Loading…</p>}>
+                <AdminDashboard />
+              </Suspense>
             </Layout>
           </ProtectedRoute>
         }
@@ -162,7 +169,9 @@ export const App: React.FC = () => {
         element={
           <ProtectedRoute allowedRoles={['ADMIN']}>
             <Layout systemStatus={systemStatus}>
-              <AdminAnalytics />
+              <Suspense fallback={<p role="status">Loading…</p>}>
+                <AdminAnalytics />
+              </Suspense>
             </Layout>
           </ProtectedRoute>
         }

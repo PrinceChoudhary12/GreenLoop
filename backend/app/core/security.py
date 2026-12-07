@@ -30,6 +30,8 @@ def create_access_token(
     subject: Union[str, int],
     role: str = "CITIZEN",
     expires_delta: Optional[datetime.timedelta] = None,
+    *,
+    auth_version: int = 0,
 ) -> str:
     """Create a signed JWT access token."""
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -41,10 +43,15 @@ def create_access_token(
     to_encode = {
         "sub": str(subject),
         "role": role,
+        "auth_version": auth_version,
         "iat": int(now.timestamp()),
         "exp": int(expire.timestamp()),
     }
-    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+    return jwt.encode(
+        to_encode,
+        settings.SECRET_KEY.get_secret_value(),
+        algorithm=settings.ALGORITHM,
+    )
 
 
 def decode_access_token(token: str) -> Optional[dict]:
@@ -52,9 +59,13 @@ def decode_access_token(token: str) -> Optional[dict]:
     try:
         payload = jwt.decode(
             token,
-            settings.SECRET_KEY,
+            settings.SECRET_KEY.get_secret_value(),
             algorithms=[settings.ALGORITHM],
+            options={"require": ["sub", "iat", "exp", "auth_version"]},
         )
+        version = payload["auth_version"]
+        if type(version) is not int or version < 0:
+            return None
         return payload
     except jwt.PyJWTError:
         return None

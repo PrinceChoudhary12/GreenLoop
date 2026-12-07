@@ -1,6 +1,7 @@
 services:
   db:
-    image: postgres:16-alpine
+    build:
+      context: ./deployment/postgres
     container_name: greenloop_db
     restart: unless-stopped
     environment:
@@ -37,15 +38,13 @@ services:
       UPLOAD_DIR: "/app/uploads"
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
       RATE_LIMIT_ENABLED: "True"
+      RATE_LIMIT_AUTH_PER_MINUTE: ${RATE_LIMIT_AUTH_PER_MINUTE:-30}
+      RATE_LIMIT_API_PER_MINUTE: ${RATE_LIMIT_API_PER_MINUTE:-150}
+      PROXY_MODE: forwarded
+      TRUSTED_PROXY_NETWORKS: ${GREENLOOP_FRONTEND_IP:-172.30.245.10}
       ENABLE_SECURITY_HEADERS: "True"
     volumes:
       - uploads_data:/app/uploads
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
     expose:
       - "8000"
     networks:
@@ -61,9 +60,10 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "${PORT:-80}:80"
+      - "${GREENLOOP_BIND_ADDRESS:-0.0.0.0}:${PORT:-80}:8080"
     networks:
-      - greenloop_net
+      greenloop_net:
+        ipv4_address: ${GREENLOOP_FRONTEND_IP:-172.30.245.10}
 
 volumes:
   postgres_data:
@@ -75,3 +75,6 @@ networks:
   greenloop_net:
     name: greenloop_network
     driver: bridge
+    ipam:
+      config:
+        - subnet: ${GREENLOOP_NETWORK_SUBNET:-172.30.245.0/24}

@@ -1,0 +1,74 @@
+name: Verify release candidate
+
+on:
+  push:
+    branches: [codex/greenloop-v2-release]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install project dependencies
+        run: |
+          python -m venv backend/.venv
+          backend/.venv/bin/python -m pip install -r backend/requirements.txt
+          npm ci
+          npm ci --prefix frontend
+          npx playwright install --with-deps chromium
+      - name: Run the local QA suite
+        run: npm run qa:local
+      - name: Verify disposable SQLite migrations
+        env:
+          APP_ENV: test
+          DATABASE_URL: 'sqlite:///:memory:'
+          SECRET_KEY: fixture-only-sqlite-migration-signing-key
+        run: |
+          export UPLOAD_DIR="$RUNNER_TEMP/greenloop-test-uploads"
+          backend/.venv/bin/python -m pytest -q -p no:cacheprovider \
+            backend/tests/test_migrations.py backend/tests/test_report_coordinate_migration.py
+      - name: Audit application dependencies
+        run: |
+          npm audit --prefix frontend --audit-level=high
+          npm audit --audit-level=high
+      - name: Build production images
+        run: |
+          docker build --pull -f backend/Dockerfile -t greenloop-backend:verify .
+          docker build --pull -f frontend/Dockerfile -t greenloop-frontend:verify .
+          docker build --pull -t greenloop-postgres:verify deployment/postgres
+      - name: Audit the Python runtime shipped in the image
+        run: |
+          python -m venv "$RUNNER_TEMP/audit-venv"
+          "$RUNNER_TEMP/audit-venv/bin/pip" install pip-audit
+          docker run --rm --network none --entrypoint python greenloop-backend:verify -c '
+          from importlib.metadata import distributions
+          for package in sorted(distributions(), key=lambda item: item.metadata["Name"].lower()):
+              print("{}=={}".format(package.metadata["Name"], package.version))
+          ' > "$RUNNER_TEMP/runtime-installed.txt"
+          "$RUNNER_TEMP/audit-venv/bin/pip-audit" -r "$RUNNER_TEMP/runtime-installed.txt" --no-deps --disable-pip
+      - name: Scan production images
+        run: |
+          for image in backend frontend postgres; do
+            docker save "greenloop-$image:verify" -o "$RUNNER_TEMP/greenloop-image.tar"
+            docker run --rm \
+              -v "$RUNNER_TEMP/greenloop-image.tar:/image.tar:ro" \
+              -v greenloop-trivy-cache:/root/.cache/trivy \
+              aquasec/trivy:0.77.0 image --input /image.tar \
+              --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1
+          done
+      - name: Run the browser lifecycle and restore drill
+        run: bash qa/run-release-smoke.sh

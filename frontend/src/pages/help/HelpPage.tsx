@@ -6,9 +6,7 @@ import {
   LifeBuoy,
   ChevronDown,
   ChevronUp,
-  Mail,
   ShieldCheck,
-  CheckCircle,
 } from 'lucide-react';
 import './HelpPage.css';
 
@@ -23,49 +21,39 @@ const FAQ_DATA: FAQItem[] = [
     category: 'Reporting Waste',
     question: 'How do I report a waste incident or illegal dumping?',
     answer:
-      'Navigate to the "+ Report Waste" link in the sidebar or top bar. Select the waste category (Plastic, Organic, Hazardous, E-Waste, etc.), enter description and address location, set priority level, and submit.',
+      'Sign in as a citizen and open Report Waste. Choose a category, describe the issue, enter a human-readable location, select a priority, and optionally attach a JPEG, PNG, or WebP photo up to 5 MB. Submit the form to create your report.',
   },
   {
     category: 'Pickups',
-    question: 'How do I schedule a pickup for recyclable materials?',
+    question: 'How do I request a pickup for recyclable materials?',
     answer:
-      'Go to "My Pickups" in the navigation menu and click "Request Pickup". Choose the date, time slot, and specify the materials. A verified collector in your zone will be assigned.',
+      'Open one of your eligible reports and choose Request Pickup. The request is created for that report; an administrator schedules it and may assign an active collector. Track its status, schedule, and collector under My Pickups. A collector is not automatically assigned when you submit the request.',
   },
   {
-    category: 'Verification & Safety',
-    question: 'How are waste collectors verified on GreenLoop?',
+    category: 'Collector Accounts',
+    question: 'Who manages collector access and pickup assignments?',
     answer:
-      'All waste collectors are authorized and vetted by GreenLoop platform administrators prior to receiving operational credentials and field pickup dispatches.',
+      'Administrators manage collector account activation and pickup assignments. Only active collector accounts can use collector operations.',
   },
   {
     category: 'Notifications & Audit',
     question: 'Where can I track updates on my submitted reports?',
     answer:
-      'You will receive real-time notifications in your notification center (bell icon) and can view a complete immutable log under "Activity Log".',
+      'Report and pickup updates appear in Notifications and in the recorded events available in Activity Log. The notification badge refreshes periodically (about every 30 seconds), and opening the notification menu fetches recent items. This is not a push-based real-time feed.',
   },
 ];
 
 export const HelpPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [openIndex, setOpenIndex] = useState<number | null>(0);
-  const [ticketSent, setTicketSent] = useState(false);
-  const [subject, setSubject] = useState('');
-  const [message, setMessage] = useState('');
+  const [openQuestion, setOpenQuestion] = useState<string | null>(FAQ_DATA[0]?.question ?? null);
+  const normalizedSearchQuery = searchQuery.trim().toLowerCase();
 
   const filteredFAQs = FAQ_DATA.filter(
     faq =>
-      faq.question.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      faq.answer.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      faq.category.toLowerCase().includes(searchQuery.toLowerCase()),
+      faq.question.toLowerCase().includes(normalizedSearchQuery) ||
+      faq.answer.toLowerCase().includes(normalizedSearchQuery) ||
+      faq.category.toLowerCase().includes(normalizedSearchQuery),
   );
-
-  const handleSubmitProblem = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!subject || !message) return;
-    setTicketSent(true);
-    setSubject('');
-    setMessage('');
-  };
 
   return (
     <div className="help-page-container">
@@ -76,18 +64,18 @@ export const HelpPage: React.FC = () => {
         </div>
         <h1 className="help-hero-title">Knowledge & Help Center</h1>
         <p className="help-hero-subtitle">
-          Find answers, learn waste sorting protocols, and get support for GreenLoop platform operations.
+          Find answers about waste reports, pickups, and platform features.
         </p>
 
         {/* Search */}
         <div className="help-search-bar">
           <Search size={18} className="help-search-icon" />
           <input
-            type="text"
             className="help-search-input"
             placeholder="Search help topics, FAQs, and waste categories..."
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
+            type="search"
             aria-label="Search help topics"
           />
         </div>
@@ -95,96 +83,75 @@ export const HelpPage: React.FC = () => {
 
       <div className="help-layout">
         {/* FAQs List */}
-        <div className="help-faq-section">
+        <section className="help-faq-section" aria-labelledby="help-faq-heading">
           <div className="section-header">
             <BookOpen size={20} className="section-icon" />
-            <h2 className="section-heading">Frequently Asked Questions</h2>
+            <h2 id="help-faq-heading" className="section-heading">Frequently Asked Questions</h2>
           </div>
 
           <div className="faq-accordion">
             {filteredFAQs.length === 0 ? (
-              <div className="faq-empty">No matching help articles found for "{searchQuery}".</div>
+              <div className="faq-empty">
+                No matching help articles found for "{searchQuery.trim()}".
+              </div>
             ) : (
-              filteredFAQs.map((faq, idx) => {
-                const isOpen = openIndex === idx;
+              filteredFAQs.map(faq => {
+                const faqId = FAQ_DATA.indexOf(faq);
+                const isOpen = openQuestion === faq.question;
                 return (
-                  <div key={idx} className={`faq-card ${isOpen ? 'open' : ''}`}>
+                  <div key={faq.question} className={`faq-card ${isOpen ? 'open' : ''}`}>
                     <button
+                      id={`faq-question-${faqId}`}
                       className="faq-question-btn"
-                      onClick={() => setOpenIndex(isOpen ? null : idx)}
+                      onClick={() => setOpenQuestion(isOpen ? null : faq.question)}
                       aria-expanded={isOpen}
+                      aria-controls={`faq-answer-${faqId}`}
                     >
                       <span className="faq-category-tag">{faq.category}</span>
                       <span className="faq-question-text">{faq.question}</span>
                       {isOpen ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
                     </button>
-                    {isOpen && <div className="faq-answer">{faq.answer}</div>}
+                    <div
+                      id={`faq-answer-${faqId}`}
+                      className="faq-answer"
+                      role="region"
+                      aria-labelledby={`faq-question-${faqId}`}
+                      hidden={!isOpen}
+                    >
+                      {faq.answer}
+                    </div>
                   </div>
                 );
               })
             )}
           </div>
-        </div>
+        </section>
 
         {/* Contact Support Card */}
-        <div className="help-contact-section">
+        <aside className="help-contact-section" aria-labelledby="support-heading">
           <div className="contact-card">
             <div className="contact-header">
               <LifeBuoy size={22} className="contact-icon" />
               <div>
-                <h3>Report a Platform Issue</h3>
-                <p>Submit feedback or request technical support.</p>
+                <h3 id="support-heading">Support requests</h3>
+                <p>Help articles are available; support tickets are not.</p>
               </div>
             </div>
 
-            {ticketSent ? (
-              <div className="ticket-success">
-                <CheckCircle size={24} className="success-icon" />
-                <strong>Support Feedback Received</strong>
-                <p>Thank you. Your message has been recorded for the GreenLoop engineering team.</p>
-                <button className="btn btn-ghost btn-sm" onClick={() => setTicketSent(false)}>
-                  Send Another Message
-                </button>
-              </div>
-            ) : (
-              <form className="contact-form" onSubmit={handleSubmitProblem}>
-                <div className="form-group">
-                  <label className="form-label">Subject</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    placeholder="e.g. Issue scheduling pickup"
-                    value={subject}
-                    onChange={e => setSubject(e.target.value)}
-                    required
-                  />
-                </div>
-
-                <div className="form-group">
-                  <label className="form-label">Description</label>
-                  <textarea
-                    className="form-textarea"
-                    rows={4}
-                    placeholder="Describe what happened or what you need assistance with..."
-                    value={message}
-                    onChange={e => setMessage(e.target.value)}
-                    required
-                  />
-                </div>
-
-                <button type="submit" className="btn btn-primary w-full">
-                  <Mail size={16} />
-                  <span>Submit Support Request</span>
-                </button>
-              </form>
-            )}
+            <div className="support-unavailable" role="note">
+              <strong>Support ticket submission is not available.</strong>
+              <p>
+                This version has no support-ticket service connected to this page. Requests cannot be
+                sent, saved, or tracked here. Please do not enter sensitive information.
+              </p>
+            </div>
 
             <div className="contact-footer">
               <ShieldCheck size={16} />
-              <span>GreenLoop Platform Operations & Support</span>
+              <span>GreenLoop Help Center</span>
             </div>
           </div>
-        </div>
+        </aside>
       </div>
     </div>
   );

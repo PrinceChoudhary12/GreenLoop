@@ -42,21 +42,19 @@ def register(
 
 @router.post(
     "/register/collector",
-    response_model=TokenResponse,
+    response_model=MessageResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Register Collector Account",
-    description="Register a new waste collector account with name, email, and password.",
+    summary="Submit Collector Registration",
+    description="Submit a collector account for administrator approval.",
 )
 def register_collector(
     payload: UserRegister,
     db: Session = Depends(get_db),
-) -> TokenResponse:
-    """Handle new collector registration and issue JWT token."""
-    user, token = AuthService.register_collector(db=db, data=payload)
-    return TokenResponse(
-        access_token=token,
-        token_type="bearer",
-        user=UserResponse.model_validate(user),
+) -> MessageResponse:
+    """Create an inactive collector account pending administrator approval."""
+    AuthService.register_collector(db=db, data=payload)
+    return MessageResponse(
+        message="Collector registration submitted. Your account is pending administrator approval."
     )
 
 

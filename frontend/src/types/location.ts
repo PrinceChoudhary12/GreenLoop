@@ -19,6 +19,7 @@ export interface MapPointItem {
   updated_at: string;
   is_live: boolean;
   is_stale: boolean;
+  is_approximate?: boolean;
 }
 
 export interface MapDataResponse {

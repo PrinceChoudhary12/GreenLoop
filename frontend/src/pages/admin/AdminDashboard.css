@@ -9,6 +9,7 @@
 
 .admin-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
   background: linear-gradient(135deg, rgba(147, 51, 234, 0.08) 0%, rgba(59, 130, 246, 0.08) 100%);
@@ -16,6 +17,13 @@
   border-radius: var(--radius-lg);
   padding: var(--space-6);
   gap: var(--space-4);
+}
+
+.admin-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .admin-greeting {
@@ -118,6 +126,7 @@
 
 .admin-workspace-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
   border-bottom: 2px solid var(--color-border-subtle);
 }
@@ -205,6 +214,7 @@
 
 /* Tables */
 .admin-table-wrap {
+  position: relative;
   background-color: var(--color-surface-card);
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-lg);

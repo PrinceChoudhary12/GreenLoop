@@ -1,6 +1,7 @@
 """Service layer for geospatial map processing, location updates, and privacy authorization."""
 
 from datetime import datetime, timedelta
+from math import isfinite
 from typing import List, Optional
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
@@ -18,8 +19,6 @@ from backend.app.schemas.location import (
 )
 
 STALE_MINUTES = 15
-DEFAULT_CENTER_LAT = 37.7749
-DEFAULT_CENTER_LNG = -122.4194
 
 
 def _is_stale(updated_at: datetime) -> bool:
@@ -27,21 +26,16 @@ def _is_stale(updated_at: datetime) -> bool:
     return datetime.utcnow() - updated_at > timedelta(minutes=STALE_MINUTES)
 
 
-def _derive_report_coordinates(report_id: int, lat: Optional[float], lng: Optional[float]) -> tuple[float, float]:
-    """Return actual report lat/lng if provided, or derive deterministic map pin location from report_id."""
-    if lat is not None and lng is not None and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0:
-        return lat, lng
-    # Deterministic fallback offset based on report ID for visualization
-    offset_lat = ((report_id * 17) % 100 - 50) * 0.003
-    offset_lng = ((report_id * 23) % 100 - 50) * 0.003
-    return DEFAULT_CENTER_LAT + offset_lat, DEFAULT_CENTER_LNG + offset_lng
-
-
-def _derive_pickup_coordinates(pickup_id: int, report_lat: tuple[float, float]) -> tuple[float, float]:
-    """Derive pickup pin near the report location."""
-    offset_lat = ((pickup_id * 7) % 20 - 10) * 0.001
-    offset_lng = ((pickup_id * 11) % 20 - 10) * 0.001
-    return report_lat[0] + offset_lat, report_lat[1] + offset_lng
+def _has_valid_coordinates(lat: Optional[float], lng: Optional[float]) -> bool:
+    """Return whether both coordinates are finite and within geographic bounds."""
+    return (
+        lat is not None
+        and lng is not None
+        and isfinite(lat)
+        and isfinite(lng)
+        and -90.0 <= lat <= 90.0
+        and -180.0 <= lng <= 180.0
+    )
 
 
 class LocationService:
@@ -74,8 +68,8 @@ class LocationService:
 
         return UserLocationResponse(
             user_id=loc.user_id,
-            latitude=loc.latitude,
-            longitude=loc.longitude,
+            latitude=loc.latitude if _has_valid_coordinates(loc.latitude, loc.longitude) else None,
+            longitude=loc.longitude if _has_valid_coordinates(loc.latitude, loc.longitude) else None,
             is_sharing_active=loc.is_sharing_active,
             updated_at=loc.updated_at,
             is_stale=_is_stale(loc.updated_at),
@@ -89,10 +83,11 @@ class LocationService:
         loc = LocationRepository.set_consent_state(
             db=db, user_id=current_user.id, is_sharing_active=payload.is_sharing_active
         )
+        has_valid_location = _has_valid_coordinates(loc.latitude, loc.longitude)
         return UserLocationResponse(
             user_id=loc.user_id,
-            latitude=loc.latitude,
-            longitude=loc.longitude,
+            latitude=loc.latitude if has_valid_location else None,
+            longitude=loc.longitude if has_valid_location else None,
             is_sharing_active=loc.is_sharing_active,
             updated_at=loc.updated_at,
             is_stale=_is_stale(loc.updated_at),
@@ -113,10 +108,11 @@ class LocationService:
                 is_stale=False,
             )
 
+        has_valid_location = _has_valid_coordinates(loc.latitude, loc.longitude)
         return UserLocationResponse(
             user_id=loc.user_id,
-            latitude=loc.latitude,
-            longitude=loc.longitude,
+            latitude=loc.latitude if has_valid_location else None,
+            longitude=loc.longitude if has_valid_location else None,
             is_sharing_active=loc.is_sharing_active,
             updated_at=loc.updated_at,
             is_stale=_is_stale(loc.updated_at),
@@ -132,7 +128,10 @@ class LocationService:
         report_coords_map = {}
 
         for r in reports:
-            lat, lng = _derive_report_coordinates(r.id, r.latitude, r.longitude)
+            lat, lng = r.latitude, r.longitude
+            if lat is None or lng is None or not _has_valid_coordinates(lat, lng):
+                continue
+
             report_coords_map[r.id] = (lat, lng)
 
             cat_val = r.category.value if hasattr(r.category, 'value') else str(r.category)
@@ -151,14 +150,17 @@ class LocationService:
                     updated_at=r.updated_at,
                     is_live=False,
                     is_stale=False,
+                    is_approximate=False,
                 )
             )
 
         # 2. Process Scheduled Pickups
         pickups = LocationRepository.get_authorized_pickups(db=db, current_user=current_user)
         for p in pickups:
-            base_coords = report_coords_map.get(p.report_id, (DEFAULT_CENTER_LAT, DEFAULT_CENTER_LNG))
-            p_lat, p_lng = _derive_pickup_coordinates(p.id, base_coords)
+            report_coords = report_coords_map.get(p.report_id)
+            if report_coords is None:
+                continue
+            p_lat, p_lng = report_coords
             status_val = p.status.value if hasattr(p.status, 'value') else str(p.status)
 
             map_points.append(
@@ -174,6 +176,7 @@ class LocationService:
                     updated_at=p.updated_at,
                     is_live=False,
                     is_stale=False,
+                    is_approximate=True,
                 )
             )
 
@@ -181,7 +184,7 @@ class LocationService:
         if current_user.role == UserRole.ADMIN:
             collectors_loc = LocationRepository.get_active_collector_locations(db=db)
             for cl in collectors_loc:
-                if cl.latitude is not None and cl.longitude is not None:
+                if _has_valid_coordinates(cl.latitude, cl.longitude):
                     stale = _is_stale(cl.updated_at)
                     c_name = cl.user.name if cl.user else "Collector"
                     map_points.append(
@@ -197,6 +200,7 @@ class LocationService:
                             updated_at=cl.updated_at,
                             is_live=not stale,
                             is_stale=stale,
+                            is_approximate=False,
                         )
                     )
 
@@ -204,7 +208,7 @@ class LocationService:
         center_repo = RecyclingCenterRepository(db)
         centers = center_repo.list_centers(is_active=True, limit=200)
         for center in centers:
-            if center.latitude is not None and center.longitude is not None:
+            if _has_valid_coordinates(center.latitude, center.longitude):
                 cats = center.accepted_categories or ""
                 map_points.append(
                     MapPointItem(
@@ -219,6 +223,7 @@ class LocationService:
                         updated_at=center.updated_at,
                         is_live=False,
                         is_stale=False,
+                        is_approximate=False,
                     )
                 )
 

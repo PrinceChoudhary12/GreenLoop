@@ -25,6 +25,12 @@ const PRIORITIES: { value: ReportPriority; label: string; hint: string }[] = [
   { value: 'HIGH', label: 'High', hint: 'Urgent hazard or significant obstruction' },
 ];
 
+const IMAGE_EXTENSIONS: Record<string, string[]> = {
+  'image/jpeg': ['.jpg', '.jpeg'],
+  'image/png': ['.png'],
+  'image/webp': ['.webp'],
+};
+
 export const ReportWaste: React.FC = () => {
   const { token } = useAuth();
   const navigate = useNavigate();
@@ -43,9 +49,18 @@ export const ReportWaste: React.FC = () => {
   const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/jpg'];
-    if (!allowed.includes(file.type)) {
+    const allowedExtensions = IMAGE_EXTENSIONS[file.type];
+    if (!allowedExtensions) {
       setErrors(prev => ({ ...prev, image: 'Only JPEG, PNG, and WebP images are allowed.' }));
+      return;
+    }
+    const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+    if (!allowedExtensions.includes(extension)) {
+      setErrors(prev => ({ ...prev, image: 'The file extension must match the image type.' }));
+      return;
+    }
+    if (file.size === 0) {
+      setErrors(prev => ({ ...prev, image: 'The selected image is empty.' }));
       return;
     }
     if (file.size > 5 * 1024 * 1024) {

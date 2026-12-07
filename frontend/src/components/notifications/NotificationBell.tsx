@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Bell, CheckCheck, Truck, FileText, AlertCircle, BellOff } from 'lucide-react';
+import { Bell, CheckCheck, Truck, FileText, AlertCircle, BellOff, MessageSquare } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
 import { notificationService } from '../../services/notificationService';
 import type { NotificationItem } from '../../types/notification';
@@ -28,6 +28,8 @@ export const NotificationBell: React.FC = () => {
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const loadUnreadCount = useCallback(async () => {
@@ -43,12 +45,14 @@ export const NotificationBell: React.FC = () => {
   const loadDropdownNotifications = useCallback(async () => {
     if (!token) return;
     setLoading(true);
+    setLoadError(null);
+    setActionError(null);
     try {
       const res = await notificationService.fetchNotifications(token, false, 0, 5);
       setNotifications(res.items);
       setUnreadCount(res.unread_count);
-    } catch {
-      // ignore
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load notifications.');
     } finally {
       setLoading(false);
     }
@@ -95,14 +99,16 @@ export const NotificationBell: React.FC = () => {
   const handleItemClick = async (item: NotificationItem) => {
     if (!token) return;
     if (!item.is_read) {
+      setActionError(null);
       try {
         await notificationService.markAsRead(token, item.id);
         setUnreadCount(prev => Math.max(0, prev - 1));
         setNotifications(prev =>
           prev.map(n => (n.id === item.id ? { ...n, is_read: true } : n)),
         );
-      } catch {
-        // ignore
+      } catch (err: unknown) {
+        setActionError(err instanceof Error ? err.message : 'Failed to mark notification as read.');
+        return;
       }
     }
     setIsOpen(false);
@@ -112,6 +118,8 @@ export const NotificationBell: React.FC = () => {
       navigate('/pickups');
     } else if (item.entity_type === 'report' && item.entity_id) {
       navigate(`/reports/${item.entity_id}`);
+    } else if (item.entity_type === 'conversation' && item.entity_id) {
+      navigate(`/messages?conversationId=${item.entity_id}`);
     } else {
       navigate('/notifications');
     }
@@ -119,12 +127,13 @@ export const NotificationBell: React.FC = () => {
 
   const handleMarkAllRead = async () => {
     if (!token) return;
+    setActionError(null);
     try {
       await notificationService.markAllAsRead(token);
       setUnreadCount(0);
       setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
-    } catch {
-      // ignore
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Failed to mark all notifications as read.');
     }
   };
 
@@ -140,6 +149,13 @@ export const NotificationBell: React.FC = () => {
       return (
         <div className="notification-icon-wrap report">
           <FileText size={16} />
+        </div>
+      );
+    }
+    if (item.type === 'NEW_MESSAGE') {
+      return (
+        <div className="notification-icon-wrap alert">
+          <MessageSquare size={16} />
         </div>
       );
     }
@@ -188,8 +204,20 @@ export const NotificationBell: React.FC = () => {
           </div>
 
           <div className="notification-dropdown-body">
+            {actionError && (
+              <div className="notification-dropdown-error" role="alert">
+                {actionError}
+              </div>
+            )}
             {loading ? (
               <div className="notification-dropdown-empty">Loading notifications...</div>
+            ) : loadError ? (
+              <div className="notification-dropdown-error" role="alert">
+                <span>{loadError}</span>
+                <button className="btn btn-ghost btn-sm" onClick={loadDropdownNotifications}>
+                  Retry
+                </button>
+              </div>
             ) : notifications.length === 0 ? (
               <div className="notification-dropdown-empty">
                 <BellOff size={24} />

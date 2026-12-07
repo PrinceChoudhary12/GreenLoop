@@ -1,0 +1,17 @@
+{
+  "name": "greenloop-local-qa",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "qa:health": "node qa/modules/health.mjs",
+    "qa:backend": "node qa/modules/backend.mjs",
+    "qa:frontend": "node qa/modules/frontend.mjs",
+    "qa:security": "node qa/modules/security.mjs",
+    "qa:e2e": "node qa/modules/e2e.mjs",
+    "qa:e2e:live": "playwright test --config qa/playwright.live.config.ts",
+    "qa:local": "node qa/run-local.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
+  }
+}

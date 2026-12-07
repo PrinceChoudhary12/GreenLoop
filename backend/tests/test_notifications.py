@@ -128,6 +128,11 @@ def test_notification_generated_on_pickup_lifecycle(client: TestClient, db_sessi
         headers={"Authorization": f"Bearer {col_token}"},
     )
     assert res_comp.status_code == status.HTTP_200_OK
+    duplicate_comp = client.post(
+        f"/api/v1/collectors/pickups/{pickup_id}/complete",
+        headers={"Authorization": f"Bearer {col_token}"},
+    )
+    assert duplicate_comp.status_code == status.HTTP_400_BAD_REQUEST
 
     # Check citizen notifications
     cit_notifs = client.get(
@@ -140,6 +145,7 @@ def test_notification_generated_on_pickup_lifecycle(client: TestClient, db_sessi
     assert "PICKUP_ACCEPTED" in types
     assert "PICKUP_IN_PROGRESS" in types
     assert "PICKUP_COMPLETED" in types
+    assert types.count("PICKUP_COMPLETED") == 1
 
 
 def test_notification_ownership_isolation(client: TestClient, db_session: Session) -> None:
@@ -162,6 +168,8 @@ def test_notification_ownership_isolation(client: TestClient, db_session: Sessio
     res_b = client.get("/api/v1/notifications", headers={"Authorization": f"Bearer {token_b}"})
     assert res_b.status_code == status.HTTP_200_OK
     assert not any(n["id"] == notif_a.id for n in res_b.json()["items"])
+    assert res_b.json()["total"] == 0
+    assert res_b.json()["unread_count"] == 0
 
     # User B attempts to mark User A's notification as read
     res_patch = client.patch(
@@ -169,11 +177,88 @@ def test_notification_ownership_isolation(client: TestClient, db_session: Sessio
         headers={"Authorization": f"Bearer {token_b}"},
     )
     assert res_patch.status_code in [status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND]
+    db_session.refresh(notif_a)
+    assert notif_a.is_read is False
+
+
+def test_notification_list_paginates_stably_and_keeps_unread_count_global(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    user, token = _create_user(db_session, UserRole.CITIZEN, "pagination")
+    other_user, other_token = _create_user(db_session, UserRole.CITIZEN, "other")
+    notifications = [
+        Notification(
+            user_id=user.id,
+            type=NotificationType.SYSTEM_ALERT,
+            title=f"Notification {index}",
+            message=f"Message {index}",
+            is_read=index == 2,
+        )
+        for index in range(1, 4)
+    ]
+    other_notification = Notification(
+        user_id=other_user.id,
+        type=NotificationType.SYSTEM_ALERT,
+        title="Other user's notification",
+        message="Private",
+        is_read=False,
+    )
+    db_session.add_all([*notifications, other_notification])
+    db_session.commit()
+
+    page = client.get(
+        "/api/v1/notifications?skip=1&limit=1",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert page.status_code == status.HTTP_200_OK
+    assert page.json()["total"] == 3
+    assert page.json()["unread_count"] == 2
+    assert len(page.json()["items"]) == 1
+    assert page.json()["items"][0]["id"] == notifications[1].id
+
+    unread = client.get(
+        "/api/v1/notifications?unread_only=true&limit=10",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert unread.status_code == status.HTTP_200_OK
+    assert unread.json()["total"] == 2
+    assert unread.json()["unread_count"] == 2
+    assert all(not item["is_read"] for item in unread.json()["items"])
+
+    other_list = client.get(
+        "/api/v1/notifications",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert other_list.json()["items"][0]["id"] == other_notification.id
+
+
+def test_admin_can_access_only_their_own_notifications(client: TestClient, db_session: Session) -> None:
+    admin, token = _create_user(db_session, UserRole.ADMIN, "admin_notification")
+    notification = Notification(
+        user_id=admin.id,
+        type=NotificationType.SYSTEM_ALERT,
+        title="Admin alert",
+        message="Private administrative notice.",
+        is_read=False,
+    )
+    db_session.add(notification)
+    db_session.commit()
+
+    response = client.get("/api/v1/notifications", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == status.HTTP_200_OK
+    assert [item["id"] for item in response.json()["items"]] == [notification.id]
+
+
+def test_notification_endpoints_require_authentication(client: TestClient) -> None:
+    response = client.get("/api/v1/notifications")
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
 
 def test_mark_single_and_all_read(client: TestClient, db_session: Session) -> None:
     """Test marking individual notification and all notifications as read."""
     user, token = _create_user(db_session, UserRole.CITIZEN, "mark_test")
+    other_user, other_token = _create_user(db_session, UserRole.CITIZEN, "mark_other")
 
     n1 = Notification(
         user_id=user.id,
@@ -189,7 +274,14 @@ def test_mark_single_and_all_read(client: TestClient, db_session: Session) -> No
         message="Message 2",
         is_read=False,
     )
-    db_session.add_all([n1, n2])
+    other_notification = Notification(
+        user_id=other_user.id,
+        type=NotificationType.SYSTEM_ALERT,
+        title="Other user's notification",
+        message="Must remain unread.",
+        is_read=False,
+    )
+    db_session.add_all([n1, n2, other_notification])
     db_session.commit()
 
     # Initial count check
@@ -200,6 +292,14 @@ def test_mark_single_and_all_read(client: TestClient, db_session: Session) -> No
     patch_res = client.patch(f"/api/v1/notifications/{n1.id}/read", headers={"Authorization": f"Bearer {token}"})
     assert patch_res.status_code == status.HTTP_200_OK
     assert patch_res.json()["is_read"] is True
+    assert patch_res.json()["read_at"] is not None
+
+    repeat_patch = client.patch(
+        f"/api/v1/notifications/{n1.id}/read",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert repeat_patch.status_code == status.HTTP_200_OK
+    assert repeat_patch.json()["read_at"] == patch_res.json()["read_at"]
 
     # Count should now be 1
     count_res2 = client.get("/api/v1/notifications/unread-count", headers={"Authorization": f"Bearer {token}"})
@@ -213,3 +313,8 @@ def test_mark_single_and_all_read(client: TestClient, db_session: Session) -> No
     # Count should now be 0
     count_res3 = client.get("/api/v1/notifications/unread-count", headers={"Authorization": f"Bearer {token}"})
     assert count_res3.json()["unread_count"] == 0
+    other_count = client.get(
+        "/api/v1/notifications/unread-count",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert other_count.json()["unread_count"] == 1

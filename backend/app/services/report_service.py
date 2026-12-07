@@ -6,9 +6,10 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.exceptions import AppException
 from backend.app.core.logging import get_logger
-from backend.app.models.enums import ActivityAction, NotificationType, ReportPriority, ReportStatus, WasteCategory
+from backend.app.models.enums import ActivityAction, NotificationType, ReportPriority, ReportStatus, UserRole, WasteCategory
 from backend.app.models.report import WasteReport
 from backend.app.models.user import User
+from backend.app.repositories.pickup_repository import PickupRepository
 from backend.app.repositories.report_repository import ReportRepository
 from backend.app.schemas.report import WasteReportCreate
 from backend.app.services.activity_service import ActivityService
@@ -22,6 +23,16 @@ class ReportService:
     """Service handling waste report lifecycle and citizen ownership."""
 
     @staticmethod
+    def ensure_no_active_pickup(db: Session, report_id: int) -> None:
+        """Prevent closing a report while its pickup workflow remains active."""
+        if PickupRepository(db).get_active_pickup_for_report(report_id):
+            raise AppException(
+                message="The associated pickup must be completed or cancelled before closing this report.",
+                status_code=status.HTTP_409_CONFLICT,
+                error_code="ACTIVE_PICKUP_EXISTS",
+            )
+
+    @staticmethod
     async def create_report(
         db: Session,
         user: User,
@@ -29,7 +40,7 @@ class ReportService:
         image_file: Optional[UploadFile] = None,
     ) -> WasteReport:
         """Create a new waste report for the authenticated citizen."""
-        report_repo = ReportRepository(db)
+        user_id = user.id
 
         # 1. Process optional image upload
         image_path = None
@@ -38,7 +49,7 @@ class ReportService:
 
         # 2. Construct entity with strictly server-controlled fields
         new_report = WasteReport(
-            user_id=user.id,
+            user_id=user_id,
             category=data.category,
             description=data.description,
             location=data.location,
@@ -47,31 +58,47 @@ class ReportService:
             priority=data.priority or ReportPriority.MEDIUM,
         )
 
-        created_report = report_repo.create(new_report)
-        logger.info(f"Report #{created_report.id} created by citizen User ID {user.id} ({data.category})")
+        try:
+            db.add(new_report)
+            db.flush()
+            # Emit activity and notification
+            ActivityService.log_activity(
+                db=db,
+                commit=False,
+                action=ActivityAction.REPORT_CREATED,
+                entity_type="report",
+                entity_id=new_report.id,
+                actor_id=user.id,
+                target_user_id=user.id,
+                details=f"Report created in category {new_report.category.value} at {new_report.location}",
+            )
+            NotificationService.create_notification(
+                db=db,
+                commit=False,
+                user_id=user.id,
+                notification_type=NotificationType.REPORT_CREATED,
+                title="Waste Report Submitted",
+                message=f"Your waste report #{new_report.id} ({new_report.category.value}) has been submitted successfully.",
+                entity_type="report",
+                entity_id=new_report.id,
+                actor_id=user.id,
+            )
 
-        # Emit activity and notification
-        ActivityService.log_activity(
-            db=db,
-            action=ActivityAction.REPORT_CREATED,
-            entity_type="report",
-            entity_id=created_report.id,
-            actor_id=user.id,
-            target_user_id=user.id,
-            details=f"Report created in category {created_report.category.value} at {created_report.location}",
-        )
-        NotificationService.create_notification(
-            db=db,
-            user_id=user.id,
-            notification_type=NotificationType.REPORT_CREATED,
-            title="Waste Report Submitted",
-            message=f"Your waste report #{created_report.id} ({created_report.category.value}) has been submitted successfully.",
-            entity_type="report",
-            entity_id=created_report.id,
-            actor_id=user.id,
-        )
+            db.flush()
+        except Exception:
+            db.rollback()
+            StorageService.discard_new_image(image_path)
+            raise
 
-        return created_report
+        try:
+            db.commit()
+        except Exception:
+            # A lost acknowledgement does not prove the report was rolled back.
+            db.rollback()
+            if image_path:
+                logger.warning("Report commit outcome is uncertain; retained its private image.")
+            raise
+        return new_report
 
     @staticmethod
     def get_citizen_reports(
@@ -115,6 +142,20 @@ class ReportService:
         return report
 
     @staticmethod
+    def get_report_image(db: Session, report_id: int, user: User) -> tuple[bytes, str]:
+        report = ReportRepository(db).get_by_id(report_id)
+        if report and (
+            user.role == UserRole.ADMIN
+            or report.user_id == user.id
+            or (user.role == UserRole.COLLECTOR and (
+                report.collector_id == user.id
+                or (report.collector_id is None and report.status in (ReportStatus.SUBMITTED, ReportStatus.UNDER_REVIEW))
+            ))
+        ):
+            return StorageService.read_image(report.image_path)
+        raise AppException("Report photo is unavailable.", 404, "REPORT_MEDIA_NOT_FOUND")
+
+    @staticmethod
     def get_available_reports(
         db: Session,
         skip: int = 0,
@@ -143,7 +184,7 @@ class ReportService:
     ) -> WasteReport:
         """Assign an open waste report to the authenticated collector."""
         report_repo = ReportRepository(db)
-        report = report_repo.get_by_id(report_id)
+        report = report_repo.lock_for_workflow(report_id)
 
         if not report:
             raise AppException(
@@ -166,16 +207,23 @@ class ReportService:
                 error_code="REPORT_ALREADY_CLOSED",
             )
 
+        pickup = PickupRepository(db).get_active_pickup_for_report(report_id)
+        if pickup and pickup.collector_id not in (None, collector.id):
+            raise AppException("This report has a pickup assigned to another collector.", 409, "PICKUP_ASSIGNMENT_CONFLICT")
+
+        if report.collector_id == collector.id:
+            return report
+
         report.collector_id = collector.id
         if report.status == ReportStatus.SUBMITTED:
             report.status = ReportStatus.UNDER_REVIEW
 
-        updated = report_repo.update(report)
-        logger.info(f"Report #{report.id} claimed by collector {collector.id} ({collector.email})")
+        logger.info(f"Report #{report.id} claimed by collector {collector.id}")
 
         # Emit activity and notification to citizen report owner
         ActivityService.log_activity(
             db=db,
+            commit=False,
             action=ActivityAction.REPORT_CLAIMED,
             entity_type="report",
             entity_id=report.id,
@@ -185,6 +233,7 @@ class ReportService:
         )
         NotificationService.create_notification(
             db=db,
+            commit=False,
             user_id=report.user_id,
             notification_type=NotificationType.REPORT_CLAIMED,
             title="Report Claimed",
@@ -194,7 +243,8 @@ class ReportService:
             actor_id=collector.id,
         )
 
-        return updated
+        db.commit()
+        return report
 
     @staticmethod
     def update_report_status(
@@ -205,7 +255,7 @@ class ReportService:
     ) -> WasteReport:
         """Update the operational status of a claimed waste report."""
         report_repo = ReportRepository(db)
-        report = report_repo.get_by_id(report_id)
+        report = report_repo.lock_for_workflow(report_id)
 
         if not report:
             raise AppException(
@@ -230,14 +280,27 @@ class ReportService:
             )
 
         old_status = report.status
+        if new_status in [ReportStatus.RESOLVED, ReportStatus.REJECTED] and old_status != new_status:
+            ReportService.ensure_no_active_pickup(db, report_id)
+
+        if old_status in [ReportStatus.RESOLVED, ReportStatus.REJECTED] and new_status != old_status:
+            raise AppException(
+                message=f"Cannot change a closed report (status: {old_status.value}).",
+                status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="REPORT_ALREADY_CLOSED",
+            )
+
+        if old_status == new_status:
+            return report
+
         report.status = new_status
-        updated = report_repo.update(report)
         logger.info(f"Report #{report.id} status updated to {new_status.value} by collector {collector_id}")
 
         # Emit activity and notification only if status changed
         if old_status != new_status:
             ActivityService.log_activity(
                 db=db,
+                commit=False,
                 action=ActivityAction.REPORT_STATUS_UPDATED,
                 entity_type="report",
                 entity_id=report.id,
@@ -247,6 +310,7 @@ class ReportService:
             )
             NotificationService.create_notification(
                 db=db,
+                commit=False,
                 user_id=report.user_id,
                 notification_type=NotificationType.REPORT_STATUS_UPDATED,
                 title=f"Report Status: {new_status.value.replace('_', ' ').title()}",
@@ -256,7 +320,8 @@ class ReportService:
                 actor_id=collector_id,
             )
 
-        return updated
+        db.commit()
+        return report
 
 
     @staticmethod

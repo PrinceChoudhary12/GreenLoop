@@ -42,6 +42,35 @@
   overflow-y: auto;
 }
 
+.messages-load-more,
+.messages-load-older {
+  border: 0;
+  background: transparent;
+  color: var(--color-primary, #059669);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  padding: 0.75rem;
+  cursor: pointer;
+}
+
+.messages-load-more {
+  width: 100%;
+}
+
+.messages-load-older {
+  align-self: center;
+  border: 1px solid var(--color-border, #e2e8f0);
+  border-radius: 999px;
+  background: var(--color-card-bg, #ffffff);
+}
+
+.messages-load-more:disabled,
+.messages-load-older:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .conv-item {
   padding: 1rem;
   border-bottom: 1px solid var(--color-border, #f1f5f9);
@@ -66,8 +95,8 @@
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: var(--color-primary-light, #d1fae5);
-  color: var(--color-primary, #059669);
+  background: var(--color-brand-soft, #d1fae5);
+  color: var(--color-brand-dark, #1b4332);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -291,6 +320,13 @@
   color: var(--color-text-muted, #94a3b8);
   padding: 2rem;
   text-align: center;
+}
+
+.messages-inline-error {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
 }
 
 /* Mobile responsive drawer view */

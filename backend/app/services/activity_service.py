@@ -45,6 +45,8 @@ class ActivityService:
         actor_id: Optional[int] = None,
         target_user_id: Optional[int] = None,
         details: Optional[str] = None,
+        *,
+        commit: bool = True,
     ) -> ActivityLog:
         """Create and persist an immutable activity log entry."""
         repo = ActivityRepository(db)
@@ -56,6 +58,9 @@ class ActivityService:
             target_user_id=target_user_id,
             details=details,
         )
+        if not commit:
+            db.add(log_entry)
+            return log_entry
         created = repo.create(log_entry)
         logger.info(
             f"Activity logged: [{action.value}] on {entity_type} #{entity_id} "

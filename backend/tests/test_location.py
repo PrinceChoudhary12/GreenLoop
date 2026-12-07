@@ -7,7 +7,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from backend.app.core.security import create_access_token, get_password_hash
-from backend.app.models.enums import UserRole
+from backend.app.models.enums import PickupStatus, ReportPriority, ReportStatus, UserRole, WasteCategory
+from backend.app.models.pickup import Pickup
+from backend.app.models.report import WasteReport
 from backend.app.models.user import User
 
 
@@ -101,3 +103,77 @@ class TestLocationEndpoints:
         )
         assert res_admin.status_code == status.HTTP_200_OK
         assert "points" in res_admin.json()
+
+    def test_map_data_omits_reports_and_pickups_without_real_coordinates(
+        self, client: TestClient, db_session: Session
+    ):
+        user, token = _create_user(db_session, UserRole.CITIZEN, prefix="map_no_coords")
+        report = WasteReport(
+            user_id=user.id,
+            category=WasteCategory.PLASTIC,
+            description="Plastic waste near the park",
+            location="Near the park",
+            latitude=None,
+            longitude=None,
+            status=ReportStatus.SUBMITTED,
+            priority=ReportPriority.MEDIUM,
+        )
+        db_session.add(report)
+        db_session.commit()
+        db_session.refresh(report)
+        pickup = Pickup(
+            report_id=report.id,
+            user_id=user.id,
+            status=PickupStatus.REQUESTED,
+        )
+        db_session.add(pickup)
+        db_session.commit()
+
+        response = client.get(
+            "/api/v1/location/map-data",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        point_ids = {point["id"] for point in response.json()["points"]}
+        assert f"report_{report.id}" not in point_ids
+        assert f"pickup_{pickup.id}" not in point_ids
+
+    def test_map_data_preserves_zero_coordinates_for_report_and_pickup(
+        self, client: TestClient, db_session: Session
+    ):
+        user, token = _create_user(db_session, UserRole.CITIZEN, prefix="map_zero_coords")
+        report = WasteReport(
+            user_id=user.id,
+            category=WasteCategory.PLASTIC,
+            description="Plastic waste at the equator",
+            location="Null Island",
+            latitude=0,
+            longitude=0,
+            status=ReportStatus.SUBMITTED,
+            priority=ReportPriority.MEDIUM,
+        )
+        db_session.add(report)
+        db_session.commit()
+        db_session.refresh(report)
+        pickup = Pickup(
+            report_id=report.id,
+            user_id=user.id,
+            status=PickupStatus.REQUESTED,
+        )
+        db_session.add(pickup)
+        db_session.commit()
+
+        response = client.get(
+            "/api/v1/location/map-data",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        points = {point["id"]: point for point in response.json()["points"]}
+        report_point = points[f"report_{report.id}"]
+        pickup_point = points[f"pickup_{pickup.id}"]
+        assert (report_point["latitude"], report_point["longitude"]) == (0, 0)
+        assert (pickup_point["latitude"], pickup_point["longitude"]) == (0, 0)
+        assert report_point["is_approximate"] is False
+        assert pickup_point["is_approximate"] is True

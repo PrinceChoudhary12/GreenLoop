@@ -43,6 +43,7 @@ const mockMapData: MapDataResponse = {
       updated_at: new Date().toISOString(),
       is_live: false,
       is_stale: false,
+      is_approximate: true,
     },
     {
       id: 'collector-2',
@@ -74,7 +75,7 @@ describe('MapPage Component', () => {
     vi.resetAllMocks();
   });
 
-  it('renders live geospatial map with markers and summary filters', async () => {
+  it('renders the schematic map with role-appropriate marker filters', async () => {
     vi.spyOn(locationService, 'fetchMapData').mockResolvedValue(mockMapData);
 
     render(
@@ -96,7 +97,8 @@ describe('MapPage Component', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Live Geospatial & Dispatch Map')).toBeInTheDocument();
+      expect(screen.getByText('Location & Facility Map')).toBeInTheDocument();
+      expect(screen.getByText(/schematic SVG coordinate view, not a street map/i)).toBeInTheDocument();
       expect(screen.getByText('All (3)')).toBeInTheDocument();
       expect(screen.getByText('Reports (1)')).toBeInTheDocument();
       expect(screen.getByText('Pickups (1)')).toBeInTheDocument();
@@ -168,7 +170,7 @@ describe('MapPage Component', () => {
       expect(screen.getByText('Sharing Enabled')).toBeInTheDocument();
     });
 
-    const consentBtn = screen.getByRole('button', { name: /Sharing Enabled/i });
+    const consentBtn = screen.getByRole('button', { name: /Disable location sharing/i });
     await act(async () => {
       fireEvent.click(consentBtn);
     });
@@ -213,7 +215,173 @@ describe('MapPage Component', () => {
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledTimes(2);
-      expect(screen.getByText('Live Geospatial & Dispatch Map')).toBeInTheDocument();
+      expect(screen.getByText('Location & Facility Map')).toBeInTheDocument();
     });
+  });
+
+  it('renders and filters a recycling center at valid zero-valued coordinates', async () => {
+    const centerData: MapDataResponse = {
+      points: [
+        {
+          id: 'center-1',
+          point_type: 'center',
+          entity_id: 1,
+          title: 'Zero Meridian Center',
+          description: '0 Origin Road',
+          latitude: 0,
+          longitude: 0,
+          updated_at: new Date().toISOString(),
+          is_live: false,
+          is_stale: false,
+        },
+      ],
+      total_points: 1,
+      user_location: {
+        user_id: 1,
+        latitude: 0,
+        longitude: 0,
+        is_sharing_active: false,
+        updated_at: new Date().toISOString(),
+        is_stale: false,
+      },
+    };
+    vi.spyOn(locationService, 'fetchMapData').mockResolvedValue(centerData);
+
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider
+          value={{
+            user: mockUser,
+            token: 'fake-jwt',
+            isAuthenticated: true,
+            isLoading: false,
+            login: vi.fn(),
+            logout: vi.fn(),
+            updateUser: vi.fn(),
+          }}
+        >
+          <MapPage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    const centerFilter = await screen.findByRole('button', { name: 'Centers (1)' });
+    expect(screen.getByText('You')).toBeInTheDocument();
+    fireEvent.click(centerFilter);
+    const centerMarker = screen.getByRole('button', { name: 'Zero Meridian Center' });
+    fireEvent.click(centerMarker);
+
+    expect(screen.getByText('Coordinates: 0.0000, 0.0000')).toBeInTheDocument();
+    expect(screen.getByText('Stored Location')).toBeInTheDocument();
+    expect(centerFilter).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('omits invalid map coordinates and reports how many markers were dropped', async () => {
+    const invalidData: MapDataResponse = {
+      points: [
+        {
+          id: 'invalid-center',
+          point_type: 'center',
+          entity_id: 2,
+          title: 'Invalid Center',
+          latitude: 91,
+          longitude: 0,
+          updated_at: new Date().toISOString(),
+          is_live: false,
+          is_stale: false,
+        },
+      ],
+      total_points: 1,
+      user_location: null,
+    };
+    vi.spyOn(locationService, 'fetchMapData').mockResolvedValue(invalidData);
+
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider
+          value={{
+            user: mockUser,
+            token: 'fake-jwt',
+            isAuthenticated: true,
+            isLoading: false,
+            login: vi.fn(),
+            logout: vi.fn(),
+            updateUser: vi.fn(),
+          }}
+        >
+          <MapPage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('1 map marker(s) with invalid coordinates were omitted.'))
+      .toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Invalid Center' })).toBeNull();
+    expect(screen.getByText(/No markers match the selected filter/i)).toBeInTheDocument();
+  });
+
+  it('saves valid zero latitude/longitude from the explicit browser location request', async () => {
+    const getCurrentPosition = vi.fn(
+      (success: PositionCallback) =>
+        success({
+          coords: { latitude: 0, longitude: 0 } as GeolocationCoordinates,
+          timestamp: Date.now(),
+        } as GeolocationPosition),
+    );
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: { getCurrentPosition },
+    });
+    const fetched = vi
+      .spyOn(locationService, 'fetchMapData')
+      .mockResolvedValueOnce({ points: [], total_points: 0, user_location: null })
+      .mockResolvedValueOnce({
+        points: [],
+        total_points: 0,
+        user_location: {
+          user_id: 1,
+          latitude: 0,
+          longitude: 0,
+          is_sharing_active: true,
+          updated_at: new Date().toISOString(),
+          is_stale: false,
+        },
+      });
+    const updateLocation = vi.spyOn(locationService, 'updateUserLocation').mockResolvedValue({
+      user_id: 1,
+      latitude: 0,
+      longitude: 0,
+      is_sharing_active: true,
+      updated_at: new Date().toISOString(),
+      is_stale: false,
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider
+          value={{
+            user: mockUser,
+            token: 'fake-jwt',
+            isAuthenticated: true,
+            isLoading: false,
+            login: vi.fn(),
+            logout: vi.fn(),
+            updateUser: vi.fn(),
+          }}
+        >
+          <MapPage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('Location & Facility Map');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Update My Location' }));
+    });
+
+    expect(getCurrentPosition).toHaveBeenCalledOnce();
+    expect(updateLocation).toHaveBeenCalledWith('fake-jwt', 0, 0, true);
+    expect(await screen.findByText('You')).toBeInTheDocument();
+    expect(fetched).toHaveBeenCalledTimes(2);
   });
 });

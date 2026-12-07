@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Building2,
@@ -25,6 +25,30 @@ const WASTE_CATEGORIES = [
   'GENERAL', 'PLASTIC', 'PAPER', 'GLASS',
   'METAL', 'E_WASTE', 'ORGANIC', 'HAZARDOUS', 'OTHER',
 ] as const;
+const PAGE_SIZE = 50;
+
+function hasValidCoordinates(center: RecyclingCenter): boolean {
+  return (
+    center.latitude != null &&
+    center.longitude != null &&
+    Number.isFinite(center.latitude) &&
+    Number.isFinite(center.longitude) &&
+    center.latitude >= -90 &&
+    center.latitude <= 90 &&
+    center.longitude >= -180 &&
+    center.longitude <= 180
+  );
+}
+
+function getSafeWebsiteUrl(website?: string | null): string | null {
+  if (!website) return null;
+  try {
+    const url = new URL(website);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
 
 // ── Skeleton ────────────────────────────────────────────────────────────────
 
@@ -54,6 +78,7 @@ interface DetailModalProps {
 
 function DetailModal({ center, onClose }: DetailModalProps) {
   const cats = parseCategoryList(center.accepted_categories);
+  const websiteUrl = getSafeWebsiteUrl(center.website);
 
   // Close on Escape
   useEffect(() => {
@@ -154,14 +179,14 @@ function DetailModal({ center, onClose }: DetailModalProps) {
           )}
 
           {/* Website */}
-          {center.website && (
+          {websiteUrl && (
             <div className="rc-modal-row">
               <Globe size={16} className="rc-modal-row-icon" />
               <div className="rc-modal-row-content">
                 <span className="rc-modal-row-label">Website</span>
                 <span className="rc-modal-row-value">
-                  <a href={center.website} target="_blank" rel="noopener noreferrer">
-                    {center.website} <ExternalLink size={11} style={{ display: 'inline', verticalAlign: 'middle' }} />
+                  <a href={websiteUrl} target="_blank" rel="noopener noreferrer">
+                    {websiteUrl} <ExternalLink size={11} style={{ display: 'inline', verticalAlign: 'middle' }} />
                   </a>
                 </span>
               </div>
@@ -169,7 +194,7 @@ function DetailModal({ center, onClose }: DetailModalProps) {
           )}
 
           {/* Coordinates / Map link */}
-          {center.latitude != null && center.longitude != null && (
+          {hasValidCoordinates(center) && (
             <div className="rc-modal-row">
               <MapPin size={16} className="rc-modal-row-icon" />
               <div className="rc-modal-row-content">
@@ -192,43 +217,74 @@ export const RecyclingCenters: React.FC = () => {
   const { token } = useAuth();
   const [centers, setCenters] = useState<RecyclingCenter[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [localSearch, setLocalSearch] = useState<string>('');
   const [categoryFilter, setCategoryFilter] = useState<string>('');
   const [selectedCenter, setSelectedCenter] = useState<RecyclingCenter | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const requestIdRef = useRef(0);
+  const loadedCountRef = useRef(0);
 
-  const loadCenters = useCallback(async () => {
-    if (!token) return;
-    setIsLoading(true);
-    setError(null);
-    try {
-      const data = await recyclingCenterService.listCenters(token, { is_active: true, limit: 100 });
-      setCenters(data);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to load recycling centers.');
-    } finally {
+  const loadCenters = useCallback(async (append = false) => {
+    if (!token) {
       setIsLoading(false);
+      setError('A valid session is required to view recycling centers.');
+      return;
     }
-  }, [token]);
 
-  useEffect(() => { loadCenters(); }, [loadCenters]);
+    const requestId = ++requestIdRef.current;
+    if (append) {
+      setIsLoadingMore(true);
+      setLoadMoreError(null);
+    } else {
+      loadedCountRef.current = 0;
+      setIsLoading(true);
+      setError(null);
+      setLoadMoreError(null);
+      setHasMore(false);
+    }
 
-  const filtered = useMemo(() => {
-    const q = localSearch.toLowerCase().trim();
-    return centers.filter(c => {
-      const matchSearch =
-        !q ||
-        c.name.toLowerCase().includes(q) ||
-        c.address.toLowerCase().includes(q) ||
-        (c.description || '').toLowerCase().includes(q);
+    try {
+      const data = await recyclingCenterService.listCenters(token, {
+        search: localSearch.trim() || undefined,
+        category: categoryFilter || undefined,
+        is_active: true,
+        skip: append ? loadedCountRef.current : 0,
+        limit: PAGE_SIZE + 1,
+      });
+      if (requestId !== requestIdRef.current) return;
+      const page = data.slice(0, PAGE_SIZE);
+      setCenters(previous => append ? [...previous, ...page] : page);
+      loadedCountRef.current = append ? loadedCountRef.current + page.length : page.length;
+      setHasMore(data.length > PAGE_SIZE);
+    } catch (err: unknown) {
+      if (requestId === requestIdRef.current) {
+        const message = err instanceof Error ? err.message : 'Failed to load recycling centers.';
+        if (append) setLoadMoreError(message);
+        else setError(message);
+      }
+    } finally {
+      if (requestId === requestIdRef.current) {
+        setIsLoading(false);
+        setIsLoadingMore(false);
+      }
+    }
+  }, [categoryFilter, localSearch, token]);
 
-      const matchCat =
-        !categoryFilter ||
-        (c.accepted_categories || '').toUpperCase().includes(categoryFilter.toUpperCase());
+  useEffect(() => {
+    const timeoutId = window.setTimeout(() => {
+      void loadCenters();
+    }, localSearch || categoryFilter ? 250 : 0);
 
-      return matchSearch && matchCat;
-    });
-  }, [centers, localSearch, categoryFilter]);
+    return () => {
+      window.clearTimeout(timeoutId);
+      requestIdRef.current += 1;
+    };
+  }, [loadCenters, localSearch, categoryFilter]);
+
+  const hasFilters = Boolean(localSearch.trim() || categoryFilter);
 
   return (
     <section className="rc-page" aria-label="Recycling Centers Directory">
@@ -236,7 +292,7 @@ export const RecyclingCenters: React.FC = () => {
       <div className="rc-header">
         <div className="rc-header-text">
           <h1>Recycling Centers</h1>
-          <p>Find certified facilities in your area that accept recyclable waste.</p>
+          <p>Browse active facilities, search by name or address, and filter by accepted materials.</p>
         </div>
         <Link to="/map" className="rc-map-link" aria-label="View centers on map">
           <MapPin size={15} />
@@ -254,7 +310,10 @@ export const RecyclingCenters: React.FC = () => {
             className="rc-search-input"
             placeholder="Search by name or address…"
             value={localSearch}
-            onChange={e => setLocalSearch(e.target.value)}
+            onChange={e => {
+              setLocalSearch(e.target.value);
+              setHasMore(false);
+            }}
             aria-label="Search recycling centers"
           />
         </div>
@@ -263,7 +322,10 @@ export const RecyclingCenters: React.FC = () => {
           id="rc-category-filter"
           className="rc-filter-select"
           value={categoryFilter}
-          onChange={e => setCategoryFilter(e.target.value)}
+          onChange={e => {
+            setCategoryFilter(e.target.value);
+            setHasMore(false);
+          }}
           aria-label="Filter by waste category"
         >
           <option value="">All Categories</option>
@@ -274,7 +336,7 @@ export const RecyclingCenters: React.FC = () => {
 
         {!isLoading && !error && (
           <span className="rc-result-count" aria-live="polite">
-            {filtered.length} of {centers.length} center{centers.length !== 1 ? 's' : ''}
+            Showing {centers.length}{hasMore ? '+' : ''} center{centers.length !== 1 ? 's' : ''}
           </span>
         )}
       </div>
@@ -289,75 +351,88 @@ export const RecyclingCenters: React.FC = () => {
           <AlertCircle size={48} />
           <h3>Could Not Load Centers</h3>
           <p>{error}</p>
-          <button id="rc-retry-btn" className="rc-retry-btn" onClick={loadCenters}>
+          <button id="rc-retry-btn" className="rc-retry-btn" onClick={() => void loadCenters()}>
             <RefreshCw size={14} style={{ display: 'inline', marginRight: 6 }} />
             Retry
           </button>
         </div>
-      ) : filtered.length === 0 ? (
+      ) : centers.length === 0 ? (
         <div className="rc-empty" role="status">
           <Building2 size={56} />
-          <h3>{centers.length === 0 ? 'No Centers Listed Yet' : 'No Results Found'}</h3>
+          <h3>{hasFilters ? 'No Results Found' : 'No Centers Listed Yet'}</h3>
           <p>
-            {centers.length === 0
-              ? 'No recycling centers have been added to the platform yet. Check back soon.'
-              : 'Try adjusting your search or category filter.'}
+            {hasFilters
+              ? 'Try adjusting your search or category filter.'
+              : 'No recycling centers have been added to the platform yet. Check back soon.'}
           </p>
         </div>
       ) : (
         <div
           className="rc-grid"
           role="list"
-          aria-label={`${filtered.length} recycling centers`}
+          aria-label={`${centers.length} recycling centers`}
         >
-          {filtered.map(center => {
+          {centers.map(center => {
             const cats = parseCategoryList(center.accepted_categories);
             return (
-              <article
-                key={center.id}
-                className="rc-card"
-                role="listitem"
-                onClick={() => setSelectedCenter(center)}
-                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') setSelectedCenter(center); }}
-                tabIndex={0}
-                aria-label={`${center.name} — ${center.address}`}
-              >
-                <div className="rc-card-header">
-                  <span className="rc-card-name">{center.name}</span>
-                  <span className={`rc-status-badge ${center.is_active ? 'active' : 'inactive'}`}>
-                    {center.is_active ? <CheckCircle2 size={10} /> : <X size={10} />}
-                    {center.is_active ? 'Active' : 'Inactive'}
-                  </span>
-                </div>
-
-                <div className="rc-card-address">
-                  <MapPin size={13} aria-hidden="true" />
-                  <span>{center.address}</span>
-                </div>
-
-                {cats.length > 0 && (
-                  <div className="rc-categories" aria-label="Accepted categories">
-                    {cats.slice(0, 4).map(c => <CatChip key={c} label={c} />)}
-                    {cats.length > 4 && <span className="rc-cat-chip">+{cats.length - 4}</span>}
-                  </div>
-                )}
-
-                <div className="rc-card-footer">
-                  <div className="rc-contact-icons" aria-label="Contact info available">
-                    {center.phone && <Phone size={13} aria-label="Phone available" />}
-                    {center.email && <Mail size={13} aria-label="Email available" />}
-                    {center.website && <Globe size={13} aria-label="Website available" />}
-                  </div>
-                  {center.opening_hours && (
-                    <span className="rc-hours">
-                      <Clock size={11} aria-hidden="true" />
-                      {center.opening_hours.split('\n')[0]}
+              <div key={center.id} role="listitem">
+                <button
+                  type="button"
+                  className="rc-card"
+                  onClick={() => setSelectedCenter(center)}
+                  aria-label={`${center.name} — ${center.address}`}
+                  aria-haspopup="dialog"
+                >
+                  <div className="rc-card-header">
+                    <span className="rc-card-name">{center.name}</span>
+                    <span className={`rc-status-badge ${center.is_active ? 'active' : 'inactive'}`}>
+                      {center.is_active ? <CheckCircle2 size={10} /> : <X size={10} />}
+                      {center.is_active ? 'Active' : 'Inactive'}
                     </span>
+                  </div>
+
+                  <div className="rc-card-address">
+                    <MapPin size={13} aria-hidden="true" />
+                    <span>{center.address}</span>
+                  </div>
+
+                  {cats.length > 0 && (
+                    <div className="rc-categories" aria-label="Accepted categories">
+                      {cats.slice(0, 4).map(c => <CatChip key={c} label={c} />)}
+                      {cats.length > 4 && <span className="rc-cat-chip">+{cats.length - 4}</span>}
+                    </div>
                   )}
-                </div>
-              </article>
+
+                  <div className="rc-card-footer">
+                    <div className="rc-contact-icons" aria-label="Contact info available">
+                      {center.phone && <Phone size={13} aria-label="Phone available" />}
+                      {center.email && <Mail size={13} aria-label="Email available" />}
+                      {center.website && <Globe size={13} aria-label="Website available" />}
+                    </div>
+                    {center.opening_hours && (
+                      <span className="rc-hours">
+                        <Clock size={11} aria-hidden="true" />
+                        {center.opening_hours.split('\n')[0]}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              </div>
             );
           })}
+        </div>
+      )}
+
+      {!isLoading && !error && centers.length > 0 && hasMore && (
+        <div className="rc-load-more-wrap">
+          {loadMoreError && <p className="rc-load-more-error" role="alert">{loadMoreError}</p>}
+          <button
+            className="rc-retry-btn"
+            onClick={() => void loadCenters(true)}
+            disabled={isLoadingMore}
+          >
+            {isLoadingMore ? 'Loading more centers…' : loadMoreError ? 'Retry loading centers' : 'Load more centers'}
+          </button>
         </div>
       )}
 

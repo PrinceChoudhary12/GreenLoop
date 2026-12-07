@@ -3,6 +3,7 @@
 import datetime
 from typing import List, Optional
 from pydantic import BaseModel, ConfigDict, Field
+from backend.app.schemas.report import ReportMediaResponse
 from backend.app.models.enums import ReportPriority, ReportStatus, UserRole, WasteCategory
 
 
@@ -19,6 +20,8 @@ class AdminDashboardMetrics(BaseModel):
     active_reports: int
     resolved_reports: int
     rejected_reports: int
+    total_pickups: int
+    active_pickups: int
 
 
 class UserAdminResponse(BaseModel):
@@ -41,6 +44,8 @@ class UserStatusUpdatePayload(BaseModel):
 
     is_active: bool = Field(..., description="Target active status for user account")
 
+    model_config = ConfigDict(extra="forbid")
+
 
 class CollectorLookupItem(BaseModel):
     """Simplified collector profile for assignment selection."""
@@ -54,7 +59,7 @@ class CollectorLookupItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class AdminReportResponse(BaseModel):
+class AdminReportResponse(ReportMediaResponse):
     """Comprehensive report details for administrative overview."""
 
     id: int

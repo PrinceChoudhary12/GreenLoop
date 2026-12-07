@@ -13,6 +13,7 @@ export type NotificationType =
   | 'PICKUP_IN_PROGRESS'
   | 'PICKUP_COMPLETED'
   | 'PICKUP_CANCELLED'
+  | 'NEW_MESSAGE'
   | 'SYSTEM_ALERT';
 
 export interface NotificationItem {

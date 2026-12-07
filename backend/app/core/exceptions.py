@@ -77,7 +77,7 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(AppException)
     async def app_exception_handler(request: Request, exc: AppException) -> JSONResponse:
-        logger.error(f"AppException: [{exc.error_code}] {exc.message} - Path: {request.url.path}")
+        logger.warning("Application request failed (%s).", exc.error_code)
         return JSONResponse(
             status_code=exc.status_code,
             content={
@@ -91,7 +91,7 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-        logger.warning(f"HTTPException: {exc.status_code} - {exc.detail} - Path: {request.url.path}")
+        logger.warning("HTTP request failed (%s).", exc.status_code)
         return JSONResponse(
             status_code=exc.status_code,
             content={
@@ -106,7 +106,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
         sanitized_errors = _sanitize_validation_errors(exc.errors())
-        logger.warning(f"Validation error on {request.url.path}: {sanitized_errors}")
+        logger.warning("Request validation failed.")
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content={
@@ -120,7 +120,7 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-        logger.exception(f"Unhandled server error on {request.url.path}: {str(exc)}")
+        logger.error("Unhandled server error (%s).", type(exc).__name__)
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={

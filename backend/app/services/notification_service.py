@@ -31,6 +31,8 @@ class NotificationService:
         entity_type: Optional[str] = None,
         entity_id: Optional[int] = None,
         actor_id: Optional[int] = None,
+        *,
+        commit: bool = True,
     ) -> Notification:
         """Create and persist a new user notification."""
         repo = NotificationRepository(db)
@@ -44,6 +46,9 @@ class NotificationService:
             entity_id=entity_id,
             is_read=False,
         )
+        if not commit:
+            db.add(notification)
+            return notification
         created = repo.create(notification)
         logger.info(f"Notification #{created.id} ({notification_type.value}) created for User #{user_id}")
         return created

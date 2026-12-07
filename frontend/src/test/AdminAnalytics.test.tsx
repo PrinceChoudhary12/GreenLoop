@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { AdminAnalytics } from '../pages/admin/AdminAnalytics';
@@ -183,6 +183,33 @@ describe('AdminAnalytics', () => {
     await waitFor(() => {
       expect(getOverviewSpy).toHaveBeenCalledWith('test-admin-token', '7d');
     });
+  });
+
+  it('ignores stale analytics responses after changing the time range', async () => {
+    let resolveInitial: (value: AnalyticsOverviewResponse) => void = () => {};
+    const initialRequest = new Promise<AnalyticsOverviewResponse>((resolve) => {
+      resolveInitial = resolve;
+    });
+    const updatedOverview = { ...mockOverview, total_reports: 7 };
+    vi.spyOn(analyticsService, 'getAnalyticsOverview').mockImplementation((_token, range) =>
+      range === '30d' ? initialRequest : Promise.resolve(updatedOverview)
+    );
+    vi.spyOn(analyticsService, 'getCategoryAnalytics').mockResolvedValue(mockCategories);
+    vi.spyOn(analyticsService, 'getTrendAnalytics').mockResolvedValue(mockTrends);
+    vi.spyOn(analyticsService, 'getCollectorPerformance').mockResolvedValue(mockCollectors);
+
+    renderComponent();
+    fireEvent.click(screen.getByTestId('filter-timerange-7d'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('kpi-total-reports')).toHaveTextContent('7');
+    });
+    await act(async () => {
+      resolveInitial(mockOverview);
+    });
+
+    expect(screen.getByTestId('kpi-total-reports')).toHaveTextContent('7');
+    expect(screen.getByTestId('kpi-total-reports')).not.toHaveTextContent('120');
   });
 
   it('handles trend interval filter change', async () => {

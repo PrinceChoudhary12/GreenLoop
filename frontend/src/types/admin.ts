@@ -12,6 +12,8 @@ export interface AdminMetrics {
   active_reports: number;
   resolved_reports: number;
   rejected_reports: number;
+  total_pickups: number;
+  active_pickups: number;
 }
 
 export interface AdminUser {

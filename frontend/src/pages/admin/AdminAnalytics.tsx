@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
@@ -54,6 +54,7 @@ export const AdminAnalytics: React.FC = () => {
   const [errorCategories, setErrorCategories] = useState<string | null>(null);
   const [errorTrends, setErrorTrends] = useState<string | null>(null);
   const [errorCollectors, setErrorCollectors] = useState<string | null>(null);
+  const requestIds = useRef({ overview: 0, categories: 0, trends: 0, collectors: 0 });
 
   const isAnyLoading =
     loadingOverview || loadingCategories || loadingTrends || loadingCollectors;
@@ -61,57 +62,71 @@ export const AdminAnalytics: React.FC = () => {
   // Individual Loaders
   const loadOverview = useCallback(async () => {
     if (!token) return;
+    const requestId = ++requestIds.current.overview;
     setLoadingOverview(true);
     setErrorOverview(null);
     try {
       const data = await analyticsService.getAnalyticsOverview(token, timeRange);
-      setOverview(data);
-    } catch (err: any) {
-      setErrorOverview(err?.message || 'Failed to load KPI metrics');
+      if (requestIds.current.overview === requestId) setOverview(data);
+    } catch (err: unknown) {
+      if (requestIds.current.overview === requestId) {
+        setErrorOverview(err instanceof Error ? err.message : 'Failed to load KPI metrics');
+      }
     } finally {
-      setLoadingOverview(false);
+      if (requestIds.current.overview === requestId) setLoadingOverview(false);
     }
   }, [token, timeRange]);
 
   const loadCategories = useCallback(async () => {
     if (!token) return;
+    const requestId = ++requestIds.current.categories;
     setLoadingCategories(true);
     setErrorCategories(null);
     try {
       const data = await analyticsService.getCategoryAnalytics(token, timeRange);
-      setCategoryData(data);
-    } catch (err: any) {
-      setErrorCategories(err?.message || 'Failed to load waste category distribution');
+      if (requestIds.current.categories === requestId) setCategoryData(data);
+    } catch (err: unknown) {
+      if (requestIds.current.categories === requestId) {
+        setErrorCategories(
+          err instanceof Error ? err.message : 'Failed to load waste category distribution'
+        );
+      }
     } finally {
-      setLoadingCategories(false);
+      if (requestIds.current.categories === requestId) setLoadingCategories(false);
     }
   }, [token, timeRange]);
 
   const loadTrends = useCallback(async () => {
     if (!token) return;
+    const requestId = ++requestIds.current.trends;
     setLoadingTrends(true);
     setErrorTrends(null);
     try {
       const data = await analyticsService.getTrendAnalytics(token, timeRange, trendInterval);
-      setTrendData(data);
-    } catch (err: any) {
-      setErrorTrends(err?.message || 'Failed to load time-series trends');
+      if (requestIds.current.trends === requestId) setTrendData(data);
+    } catch (err: unknown) {
+      if (requestIds.current.trends === requestId) {
+        setErrorTrends(err instanceof Error ? err.message : 'Failed to load time-series trends');
+      }
     } finally {
-      setLoadingTrends(false);
+      if (requestIds.current.trends === requestId) setLoadingTrends(false);
     }
   }, [token, timeRange, trendInterval]);
 
   const loadCollectors = useCallback(async () => {
     if (!token) return;
+    const requestId = ++requestIds.current.collectors;
     setLoadingCollectors(true);
     setErrorCollectors(null);
     try {
       const data = await analyticsService.getCollectorPerformance(token, timeRange);
-      setCollectorData(data);
-    } catch (err: any) {
-      setErrorCollectors(err?.message || 'Failed to load collector performance');
+      if (requestIds.current.collectors === requestId) setCollectorData(data);
+    } catch (err: unknown) {
+      if (requestIds.current.collectors === requestId) {
+        setErrorCollectors(err instanceof Error ? err.message : 'Failed to load collector performance');
+      }
     } finally {
-      setLoadingCollectors(false);
+      if (requestIds.current.collectors === requestId) setLoadingCollectors(false);
     }
   }, [token, timeRange]);
 
@@ -173,7 +188,7 @@ export const AdminAnalytics: React.FC = () => {
             Analytics & Reporting
           </h1>
           <p>
-            Real-time platform operational metrics, waste stream distribution, and collection performance.
+            Platform operational metrics, waste stream distribution, and collection performance.
           </p>
         </div>
 
@@ -442,7 +457,7 @@ export const AdminAnalytics: React.FC = () => {
                 />
 
                 {collectorData && collectorData.collectors.length > 0 && (
-                  <div className="collector-table-wrap">
+                  <div className="collector-table-wrap" role="region" aria-label="Collector performance results" tabIndex={0}>
                     <table className="collector-table" aria-label="Collector Performance Table">
                       <thead>
                         <tr>

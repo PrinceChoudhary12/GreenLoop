@@ -3,7 +3,7 @@
 import datetime
 from collections import defaultdict
 from typing import Any, Dict, List, Optional
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from backend.app.models.enums import PickupStatus, ReportStatus, UserRole, WasteCategory
@@ -57,31 +57,35 @@ class AnalyticsRepository:
         start_date: Optional[datetime.datetime] = None,
     ) -> Dict[str, Any]:
         """Calculate high-level KPI metrics across reports, pickups, and user activity."""
-        # 1. Reports count and resolution count
-        reports_query = select(WasteReport)
+        reports_query = select(
+            func.count(WasteReport.id),
+            func.sum(case((WasteReport.status == ReportStatus.RESOLVED, 1), else_=0)),
+        )
         if start_date:
             reports_query = reports_query.where(WasteReport.created_at >= start_date)
-        reports = list(self.db.scalars(reports_query).all())
-
-        total_reports = len(reports)
-        resolved_reports = sum(1 for r in reports if r.status == ReportStatus.RESOLVED)
+        report_counts = self.db.execute(reports_query).one()
+        total_reports = int(report_counts[0] or 0)
+        resolved_reports = int(report_counts[1] or 0)
         resolution_rate = (
             round((resolved_reports / total_reports) * 100.0, 2)
             if total_reports > 0
             else 0.0
         )
 
-        # Calculate average turnaround time in hours for resolved reports
+        # Resolution timestamps are not stored separately; updated_at remains the available proxy.
         turnaround_hours: List[float] = []
-        for r in reports:
-            if r.status == ReportStatus.RESOLVED and r.created_at and r.updated_at:
-                c_dt = _ensure_utc(r.created_at)
-                u_dt = _ensure_utc(r.updated_at)
-                if c_dt and u_dt:
-                    delta = u_dt - c_dt
-                    hours = delta.total_seconds() / 3600.0
-                    if hours >= 0:
-                        turnaround_hours.append(hours)
+        resolved_query = select(WasteReport.created_at, WasteReport.updated_at).where(
+            WasteReport.status == ReportStatus.RESOLVED
+        )
+        if start_date:
+            resolved_query = resolved_query.where(WasteReport.created_at >= start_date)
+        for created_at, updated_at in self.db.execute(resolved_query):
+            c_dt = _ensure_utc(created_at)
+            u_dt = _ensure_utc(updated_at)
+            if c_dt and u_dt:
+                hours = (u_dt - c_dt).total_seconds() / 3600.0
+                if hours >= 0:
+                    turnaround_hours.append(hours)
 
         avg_turnaround = (
             round(sum(turnaround_hours) / len(turnaround_hours), 2)
@@ -89,14 +93,15 @@ class AnalyticsRepository:
             else 0.0
         )
 
-        # 2. Pickups count and completion count
-        pickups_query = select(Pickup)
+        pickups_query = select(
+            func.count(Pickup.id),
+            func.sum(case((Pickup.status == PickupStatus.COMPLETED, 1), else_=0)),
+        )
         if start_date:
             pickups_query = pickups_query.where(Pickup.created_at >= start_date)
-        pickups = list(self.db.scalars(pickups_query).all())
-
-        total_pickups = len(pickups)
-        completed_pickups = sum(1 for p in pickups if p.status == PickupStatus.COMPLETED)
+        pickup_counts = self.db.execute(pickups_query).one()
+        total_pickups = int(pickup_counts[0] or 0)
+        completed_pickups = int(pickup_counts[1] or 0)
         pickup_completion_rate = (
             round((completed_pickups / total_pickups) * 100.0, 2)
             if total_pickups > 0
@@ -104,17 +109,17 @@ class AnalyticsRepository:
         )
 
         # 3. Active users counts (systemwide state)
-        collectors_count_stmt = (
-            select(func.count(User.id))
-            .where(User.role == UserRole.COLLECTOR, User.is_active.is_(True))
+        active_users_stmt = (
+            select(User.role, func.count(User.id))
+            .where(
+                User.role.in_([UserRole.COLLECTOR, UserRole.CITIZEN]),
+                User.is_active.is_(True),
+            )
+            .group_by(User.role)
         )
-        active_collectors = self.db.scalar(collectors_count_stmt) or 0
-
-        citizens_count_stmt = (
-            select(func.count(User.id))
-            .where(User.role == UserRole.CITIZEN, User.is_active.is_(True))
-        )
-        active_citizens = self.db.scalar(citizens_count_stmt) or 0
+        active_users = dict(self.db.execute(active_users_stmt).all())
+        active_collectors = active_users.get(UserRole.COLLECTOR, 0)
+        active_citizens = active_users.get(UserRole.CITIZEN, 0)
 
         return {
             "total_reports": total_reports,
@@ -133,24 +138,26 @@ class AnalyticsRepository:
         start_date: Optional[datetime.datetime] = None,
     ) -> Dict[str, Any]:
         """Aggregate report metrics grouped by controlled WasteCategory."""
-        query = select(WasteReport)
+        query = select(
+            WasteReport.category,
+            func.count(WasteReport.id),
+            func.sum(case((WasteReport.status == ReportStatus.RESOLVED, 1), else_=0)),
+        )
         if start_date:
             query = query.where(WasteReport.created_at >= start_date)
-        reports = list(self.db.scalars(query).all())
-        total_reports = len(reports)
-
-        category_counts: Dict[WasteCategory, int] = defaultdict(int)
-        category_resolved: Dict[WasteCategory, int] = defaultdict(int)
-
-        for r in reports:
-            category_counts[r.category] += 1
-            if r.status == ReportStatus.RESOLVED:
-                category_resolved[r.category] += 1
+        query = query.group_by(WasteReport.category)
+        category_rows = self.db.execute(query).all()
+        category_counts = {category: int(count) for category, count, _ in category_rows}
+        category_resolved = {
+            category: int(resolved or 0)
+            for category, _, resolved in category_rows
+        }
+        total_reports = sum(category_counts.values())
 
         items: List[Dict[str, Any]] = []
         for cat in WasteCategory:
-            count = category_counts[cat]
-            resolved = category_resolved[cat]
+            count = category_counts.get(cat, 0)
+            resolved = category_resolved.get(cat, 0)
             pct = round((count / total_reports) * 100.0, 2) if total_reports > 0 else 0.0
             res_rate = round((resolved / count) * 100.0, 2) if count > 0 else 0.0
 
@@ -203,17 +210,24 @@ class AnalyticsRepository:
         else:  # MONTH
             effective_start = effective_start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
-        # Query all relevant reports in range
-        rep_query = select(WasteReport)
+        report_creation_query = select(WasteReport.created_at)
         if start_date:
-            rep_query = rep_query.where(WasteReport.created_at >= effective_start)
-        reports = list(self.db.scalars(rep_query).all())
+            report_creation_query = report_creation_query.where(WasteReport.created_at >= start_date)
+        report_resolution_query = select(WasteReport.updated_at).where(
+            WasteReport.status == ReportStatus.RESOLVED
+        )
+        if start_date:
+            report_resolution_query = report_resolution_query.where(WasteReport.updated_at >= start_date)
 
-        # Query all relevant pickups in range
-        pick_query = select(Pickup)
+        pickup_creation_query = select(Pickup.created_at)
         if start_date:
-            pick_query = pick_query.where(Pickup.created_at >= effective_start)
-        pickups = list(self.db.scalars(pick_query).all())
+            pickup_creation_query = pickup_creation_query.where(Pickup.created_at >= start_date)
+        pickup_completion_at = func.coalesce(Pickup.completed_at, Pickup.updated_at)
+        pickup_completion_query = select(pickup_completion_at).where(
+            Pickup.status == PickupStatus.COMPLETED
+        )
+        if start_date:
+            pickup_completion_query = pickup_completion_query.where(pickup_completion_at >= start_date)
 
         # Determine bucketing interval
         def bucket_key(dt: datetime.datetime) -> tuple:
@@ -237,11 +251,7 @@ class AnalyticsRepository:
         # Generate timeline grid
         buckets: Dict[tuple, Dict[str, Any]] = {}
         curr = effective_start
-        step = datetime.timedelta(
-            days=1 if interval == TrendIntervalEnum.DAY else 7 if interval == TrendIntervalEnum.WEEK else 30
-        )
-
-        while curr <= now + datetime.timedelta(hours=1):
+        while curr <= now:
             key = bucket_key(curr)
             if key not in buckets:
                 buckets[key] = {
@@ -252,37 +262,27 @@ class AnalyticsRepository:
                     "requested_pickups": 0,
                     "completed_pickups": 0,
                 }
-            curr += step
+            if interval == TrendIntervalEnum.DAY:
+                curr += datetime.timedelta(days=1)
+            elif interval == TrendIntervalEnum.WEEK:
+                curr += datetime.timedelta(days=7)
+            else:
+                month = curr.month % 12 + 1
+                year = curr.year + (curr.month // 12)
+                curr = curr.replace(year=year, month=month, day=1)
 
-        # Accumulate reports
-        for r in reports:
-            if r.created_at:
-                c_dt = _ensure_utc(r.created_at)
-                if c_dt:
-                    key = bucket_key(c_dt)
+        def add_events(query, metric: str) -> None:
+            for event_time in self.db.scalars(query):
+                event_dt = _ensure_utc(event_time)
+                if event_dt:
+                    key = bucket_key(event_dt)
                     if key in buckets:
-                        buckets[key]["submitted_reports"] += 1
-            if r.status == ReportStatus.RESOLVED and r.updated_at:
-                u_dt = _ensure_utc(r.updated_at)
-                if u_dt:
-                    key = bucket_key(u_dt)
-                    if key in buckets:
-                        buckets[key]["resolved_reports"] += 1
+                        buckets[key][metric] += 1
 
-        # Accumulate pickups
-        for p in pickups:
-            if p.created_at:
-                c_dt = _ensure_utc(p.created_at)
-                if c_dt:
-                    key = bucket_key(c_dt)
-                    if key in buckets:
-                        buckets[key]["requested_pickups"] += 1
-            if p.status == PickupStatus.COMPLETED and (p.completed_at or p.updated_at):
-                comp_dt = _ensure_utc(p.completed_at or p.updated_at)
-                if comp_dt:
-                    key = bucket_key(comp_dt)
-                    if key in buckets:
-                        buckets[key]["completed_pickups"] += 1
+        add_events(report_creation_query, "submitted_reports")
+        add_events(report_resolution_query, "resolved_reports")
+        add_events(pickup_creation_query, "requested_pickups")
+        add_events(pickup_completion_query, "completed_pickups")
 
         # Format sorted list
         sorted_buckets = sorted(buckets.values(), key=lambda b: b["timestamp"])
@@ -293,30 +293,80 @@ class AnalyticsRepository:
         start_date: Optional[datetime.datetime] = None,
     ) -> List[Dict[str, Any]]:
         """Calculate operational performance metrics for each registered collector."""
-        collectors_stmt = select(User).where(User.role == UserRole.COLLECTOR).order_by(User.name)
-        collectors = list(self.db.scalars(collectors_stmt).all())
+        collectors_stmt = (
+            select(User.id, User.name, User.email, User.is_active)
+            .where(User.role == UserRole.COLLECTOR)
+            .order_by(User.name, User.id)
+        )
+        collectors = list(self.db.execute(collectors_stmt).all())
+        collector_ids = [collector.id for collector in collectors]
+        if not collector_ids:
+            return []
+
+        report_query = select(
+            WasteReport.collector_id,
+            func.count(WasteReport.id),
+            func.sum(case((WasteReport.status == ReportStatus.RESOLVED, 1), else_=0)),
+        ).where(WasteReport.collector_id.in_(collector_ids))
+        pickup_query = select(
+            Pickup.collector_id,
+            func.count(Pickup.id),
+            func.sum(case((Pickup.status == PickupStatus.COMPLETED, 1), else_=0)),
+        ).where(Pickup.collector_id.in_(collector_ids))
+        report_duration_query = select(
+            WasteReport.collector_id,
+            WasteReport.created_at,
+            WasteReport.updated_at,
+        ).where(
+            WasteReport.collector_id.in_(collector_ids),
+            WasteReport.status == ReportStatus.RESOLVED,
+        )
+        pickup_duration_query = select(
+            Pickup.collector_id,
+            Pickup.created_at,
+            func.coalesce(Pickup.completed_at, Pickup.updated_at),
+        ).where(
+            Pickup.collector_id.in_(collector_ids),
+            Pickup.status == PickupStatus.COMPLETED,
+        )
+        if start_date:
+            report_query = report_query.where(WasteReport.created_at >= start_date)
+            pickup_query = pickup_query.where(Pickup.created_at >= start_date)
+            report_duration_query = report_duration_query.where(WasteReport.created_at >= start_date)
+            pickup_duration_query = pickup_duration_query.where(Pickup.created_at >= start_date)
+
+        report_counts = {
+            collector_id: (int(total), int(resolved or 0))
+            for collector_id, total, resolved in self.db.execute(
+                report_query.group_by(WasteReport.collector_id)
+            )
+        }
+        pickup_counts = {
+            collector_id: (int(total), int(completed or 0))
+            for collector_id, total, completed in self.db.execute(
+                pickup_query.group_by(Pickup.collector_id)
+            )
+        }
+        completion_durations: Dict[int, List[float]] = defaultdict(list)
+        for collector_id, created_at, completed_at in self.db.execute(report_duration_query):
+            c_dt = _ensure_utc(created_at)
+            done_dt = _ensure_utc(completed_at)
+            if c_dt and done_dt:
+                duration = (done_dt - c_dt).total_seconds() / 3600.0
+                if duration >= 0:
+                    completion_durations[collector_id].append(duration)
+        for collector_id, created_at, completed_at in self.db.execute(pickup_duration_query):
+            c_dt = _ensure_utc(created_at)
+            done_dt = _ensure_utc(completed_at)
+            if c_dt and done_dt:
+                duration = (done_dt - c_dt).total_seconds() / 3600.0
+                if duration >= 0:
+                    completion_durations[collector_id].append(duration)
 
         result: List[Dict[str, Any]] = []
-        for col in collectors:
-            # Reports assigned to this collector
-            rep_stmt = select(WasteReport).where(WasteReport.collector_id == col.id)
-            if start_date:
-                rep_stmt = rep_stmt.where(WasteReport.created_at >= start_date)
-            col_reports = list(self.db.scalars(rep_stmt).all())
-
-            assigned_reports = len(col_reports)
-            resolved_reports = sum(1 for r in col_reports if r.status == ReportStatus.RESOLVED)
-
-            # Pickups assigned to this collector
-            pick_stmt = select(Pickup).where(Pickup.collector_id == col.id)
-            if start_date:
-                pick_stmt = pick_stmt.where(Pickup.created_at >= start_date)
-            col_pickups = list(self.db.scalars(pick_stmt).all())
-
-            assigned_pickups = len(col_pickups)
-            completed_pickups = sum(1 for p in col_pickups if p.status == PickupStatus.COMPLETED)
-
-            # Calculate resolution rate across assigned tasks
+        for col_id, name, email, is_active in collectors:
+            assigned_reports, resolved_reports = report_counts.get(col_id, (0, 0))
+            assigned_pickups, completed_pickups = pickup_counts.get(col_id, (0, 0))
             total_tasks = assigned_reports + assigned_pickups
             total_completed = resolved_reports + completed_pickups
             res_rate = (
@@ -324,38 +374,14 @@ class AnalyticsRepository:
                 if total_tasks > 0
                 else 0.0
             )
-
-            # Calculate average completion time for completed pickups and resolved reports
-            completion_durations: List[float] = []
-            for p in col_pickups:
-                if p.status == PickupStatus.COMPLETED and p.completed_at and p.created_at:
-                    c_dt = _ensure_utc(p.created_at)
-                    comp_dt = _ensure_utc(p.completed_at)
-                    if c_dt and comp_dt:
-                        dur = (comp_dt - c_dt).total_seconds() / 3600.0
-                        if dur >= 0:
-                            completion_durations.append(dur)
-
-            for r in col_reports:
-                if r.status == ReportStatus.RESOLVED and r.created_at and r.updated_at:
-                    c_dt = _ensure_utc(r.created_at)
-                    u_dt = _ensure_utc(r.updated_at)
-                    if c_dt and u_dt:
-                        dur = (u_dt - c_dt).total_seconds() / 3600.0
-                        if dur >= 0:
-                            completion_durations.append(dur)
-
-            avg_completion = (
-                round(sum(completion_durations) / len(completion_durations), 2)
-                if completion_durations
-                else 0.0
-            )
+            durations = completion_durations.get(col_id, [])
+            avg_completion = round(sum(durations) / len(durations), 2) if durations else 0.0
 
             result.append({
-                "collector_id": col.id,
-                "name": col.name,
-                "email": col.email,
-                "is_active": col.is_active,
+                "collector_id": col_id,
+                "name": name,
+                "email": email,
+                "is_active": is_active,
                 "assigned_reports": assigned_reports,
                 "resolved_reports": resolved_reports,
                 "assigned_pickups": assigned_pickups,
@@ -364,9 +390,9 @@ class AnalyticsRepository:
                 "avg_completion_time_hours": avg_completion,
             })
 
-        # Sort by total completed tasks descending, then by name
-        result.sort(
-            key=lambda c: (c["completed_pickups"] + c["resolved_reports"], c["resolution_rate"]),
-            reverse=True,
-        )
+        result.sort(key=lambda c: (
+            -(c["completed_pickups"] + c["resolved_reports"]),
+            -c["resolution_rate"],
+            c["name"].casefold(),
+        ))
         return result

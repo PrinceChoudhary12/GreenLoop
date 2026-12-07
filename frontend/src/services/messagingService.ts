@@ -29,8 +29,13 @@ async function handleResponse<T>(response: Response, defaultErrorMsg: string): P
 }
 
 export const messagingService = {
-  async fetchConversations(token: string): Promise<ConversationListResponse> {
-    const response = await fetch(`${API_BASE}/api/v1/messaging/conversations`, {
+  async fetchConversations(
+    token: string,
+    skip = 0,
+    limit = 50,
+  ): Promise<ConversationListResponse> {
+    const params = new URLSearchParams({ skip: String(skip), limit: String(limit) });
+    const response = await fetch(`${API_BASE}/api/v1/messaging/conversations?${params}`, {
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: 'application/json',
@@ -66,9 +71,15 @@ export const messagingService = {
     conversationId: number,
     skip = 0,
     limit = 50,
+    latest = false,
   ): Promise<MessageListResponse> {
+    const params = new URLSearchParams({
+      skip: String(skip),
+      limit: String(limit),
+      latest: String(latest),
+    });
     const response = await fetch(
-      `${API_BASE}/api/v1/messaging/conversations/${conversationId}/messages?skip=${skip}&limit=${limit}`,
+      `${API_BASE}/api/v1/messaging/conversations/${conversationId}/messages?${params}`,
       {
         headers: {
           Authorization: `Bearer ${token}`,

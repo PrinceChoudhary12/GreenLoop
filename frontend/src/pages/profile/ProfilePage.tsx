@@ -96,8 +96,8 @@ const PasswordModal: React.FC<PasswordModalProps> = ({ token, onSuccess, onClose
     try {
       await authService.changePassword(token, form);
       onSuccess();
-    } catch (ex: any) {
-      setError(ex.message || 'Password change failed.');
+    } catch (ex: unknown) {
+      setError(ex instanceof Error ? ex.message : 'Password change failed.');
     } finally {
       setSaving(false);
     }
@@ -117,7 +117,7 @@ const PasswordModal: React.FC<PasswordModalProps> = ({ token, onSuccess, onClose
 
         <form onSubmit={handleSubmit} className="profile-modal__body" noValidate>
           {error && (
-            <div className="profile-field-error profile-field-error--block">
+            <div className="profile-field-error profile-field-error--block" role="alert">
               <AlertCircle size={14} /> {error}
             </div>
           )}
@@ -244,6 +244,10 @@ export const ProfilePage: React.FC = () => {
   };
 
   const handleSave = async () => {
+    if (!token) {
+      setNameError('Your session has expired. Please sign in again.');
+      return;
+    }
     const trimmed = nameInput.trim();
     if (!trimmed || trimmed.length < 2) {
       setNameError('Name must be at least 2 characters.');
@@ -256,12 +260,15 @@ export const ProfilePage: React.FC = () => {
     setSaving(true);
     setNameError(null);
     try {
-      const updated = await authService.updateProfile(token!, { name: trimmed });
+      const updated = await authService.updateProfile(token, { name: trimmed });
       updateUser(updated);
       setEditing(false);
       showToast('success', 'Profile updated successfully.');
-    } catch (ex: any) {
-      showToast('error', ex.message || 'Profile update failed. Please try again.');
+    } catch (ex: unknown) {
+      showToast(
+        'error',
+        ex instanceof Error ? ex.message : 'Profile update failed. Please try again.'
+      );
     } finally {
       setSaving(false);
     }
@@ -282,7 +289,7 @@ export const ProfilePage: React.FC = () => {
           token={token}
           onSuccess={() => {
             setShowPwModal(false);
-            showToast('success', 'Password changed successfully.');
+            logout(token);
           }}
           onClose={() => setShowPwModal(false)}
         />
@@ -310,7 +317,10 @@ export const ProfilePage: React.FC = () => {
             <div className="profile-avatar" aria-hidden="true">
               {getInitials(user?.name)}
             </div>
-            <div className="profile-avatar-status" title="Account active" />
+            <div
+              className={`profile-avatar-status${user?.is_active ? '' : ' profile-avatar-status--inactive'}`}
+              title={user?.is_active ? 'Account active' : 'Account inactive'}
+            />
           </div>
           <div className="profile-hero-info">
             <h2 className="profile-hero-name">{user?.name}</h2>
@@ -419,8 +429,12 @@ export const ProfilePage: React.FC = () => {
             <div className="profile-field">
               <label className="profile-field-label">Account Status</label>
               <div className="profile-field-value">
-                <CheckCircle size={14} style={{ color: 'var(--color-success)' }} />
-                &nbsp;Verified &amp; Active
+                {user?.is_active ? (
+                  <CheckCircle size={14} style={{ color: 'var(--color-success)' }} />
+                ) : (
+                  <AlertCircle size={14} style={{ color: 'var(--color-error)' }} />
+                )}
+                &nbsp;{user?.is_active ? 'Active' : 'Inactive'}
               </div>
             </div>
             <div className="profile-field">

@@ -4,6 +4,7 @@ import datetime
 from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.app.schemas.report import ReportMediaResponse
 from backend.app.models.enums import PickupStatus, ReportPriority, ReportStatus, WasteCategory
 
 
@@ -34,7 +35,7 @@ class PickupCancelPayload(BaseModel):
     cancellation_reason: str = Field(..., min_length=3, max_length=255, description="Reason for cancellation")
 
 
-class PickupReportSummary(BaseModel):
+class PickupReportSummary(ReportMediaResponse):
     """Embedded report summary in pickup response."""
     model_config = ConfigDict(from_attributes=True)
 

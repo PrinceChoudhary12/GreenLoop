@@ -29,7 +29,7 @@ def wait_for_database(db_url: str, max_retries: int = 30, retry_interval: float 
     """Wait for database server readiness (especially PostgreSQL in Docker)."""
     if db_url.startswith("postgres://"):
         db_url = db_url.replace("postgres://", "postgresql://", 1)
-    logger.info(f"Checking database connectivity for target: {db_url.split('@')[-1] if '@' in db_url else db_url}")
+    logger.info("Checking migration database connectivity.")
     engine = create_engine(db_url, pool_pre_ping=True)
     for attempt in range(1, max_retries + 1):
         try:
@@ -38,7 +38,7 @@ def wait_for_database(db_url: str, max_retries: int = 30, retry_interval: float 
             logger.info("Database connection established successfully.")
             return True
         except Exception as exc:
-            logger.warning(f"Database connection attempt {attempt}/{max_retries} failed: {exc}. Retrying in {retry_interval}s...")
+            logger.warning("Database connection attempt %s/%s failed (%s).", attempt, max_retries, type(exc).__name__)
             time.sleep(retry_interval)
     logger.error("Failed to connect to database within the allotted retry window.")
     return False
@@ -63,7 +63,7 @@ def run_migrations():
         command.upgrade(alembic_cfg, "head")
         logger.info("Database schema migrations completed successfully.")
     except Exception as exc:
-        logger.error(f"Migration execution failed: {exc}")
+        logger.error("Migration execution failed (%s).", type(exc).__name__)
         sys.exit(1)
 
 

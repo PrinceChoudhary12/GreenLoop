@@ -37,7 +37,10 @@ class NotificationRepository(BaseRepository[Notification]):
         stmt = select(Notification).where(Notification.user_id == user_id)
         if unread_only:
             stmt = stmt.where(Notification.is_read.is_(False))
-        stmt = stmt.order_by(Notification.created_at.desc()).offset(skip).limit(limit)
+        stmt = stmt.order_by(
+            Notification.created_at.desc(),
+            Notification.id.desc(),
+        ).offset(skip).limit(limit)
         return list(self.db.scalars(stmt).all())
 
     def count_user_notifications(self, user_id: int, unread_only: bool = False) -> int:

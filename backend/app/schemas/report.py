@@ -2,7 +2,8 @@
 
 import datetime
 from typing import Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from backend.app.core.config import settings
 from backend.app.models.enums import ReportPriority, ReportStatus, WasteCategory
 
 
@@ -23,7 +24,16 @@ class WasteReportCreate(BaseModel):
         return trimmed
 
 
-class WasteReportResponse(BaseModel):
+class ReportMediaResponse(BaseModel):
+    id: int
+    image_path: Optional[str] = None
+
+    @field_serializer("image_path")
+    def report_media_url(self, reference: Optional[str]) -> Optional[str]:
+        return f"{settings.API_V1_STR}/reports/{self.id}/image" if reference else None
+
+
+class WasteReportResponse(ReportMediaResponse):
     """Detailed waste report response."""
 
     id: int
@@ -41,7 +51,7 @@ class WasteReportResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class WasteReportSummary(BaseModel):
+class WasteReportSummary(ReportMediaResponse):
     """Summary representation for reports list."""
 
     id: int

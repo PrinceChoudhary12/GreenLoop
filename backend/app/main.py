@@ -2,10 +2,13 @@
 
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
+
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from typing import AsyncGenerator
-from fastapi import FastAPI, Depends, status
+from fastapi import FastAPI, Depends, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -25,13 +28,7 @@ setup_logging()
 logger = get_logger("greenloop.app")
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Application lifespan context for startup and shutdown events."""
-    logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION} ({settings.APP_ENV} mode)...")
-    # Ensure upload directory exists
-    upload_path = os.path.abspath(settings.UPLOAD_DIR)
-    os.makedirs(upload_path, exist_ok=True)
+def prepare_local_schema() -> None:
     # Initialize base database tables if not present
     Base.metadata.create_all(bind=engine)
 
@@ -55,11 +52,29 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             conn.commit()
             logger.info("Ensured partial unique index uq_active_pickup_per_report on pickups.")
     except Exception as exc:
-        logger.warning(f"Schema auto-migration notice: {exc}")
+        logger.warning("Local schema preparation notice (%s).", type(exc).__name__)
 
-    logger.info("Database foundation and tables initialized successfully.")
+
+
+def verify_migration_head() -> None:
+    migrations = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "alembic"))
+    expected = migrations.get_heads()
+    with engine.connect() as connection:
+        current = MigrationContext.configure(connection).get_current_heads()
+    if len(expected) != 1 or set(current) != set(expected):
+        raise RuntimeError("Database schema is not at the packaged Alembic head.")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    """Check the production revision without issuing schema writes."""
+    os.makedirs(os.path.abspath(settings.UPLOAD_DIR), exist_ok=True)
+    if settings.APP_ENV.strip().casefold() in ("production", "prod", "staging"):
+        verify_migration_head()
+    else:
+        prepare_local_schema()
     yield
-    logger.info(f"Shutting down {settings.APP_NAME}...")
+    logger.info("Shutting down %s.", settings.APP_NAME)
 
 
 def create_application() -> FastAPI:
@@ -74,11 +89,11 @@ def create_application() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # Security Headers Middleware
-    app.add_middleware(SecurityHeadersMiddleware)
-
     # Rate Limiting Middleware
     app.add_middleware(RateLimitMiddleware)
+
+    # Check request sizes before charging quotas and add headers to limit responses.
+    app.add_middleware(SecurityHeadersMiddleware)
 
     # CORS Middleware
     if settings.BACKEND_CORS_ORIGINS:
@@ -93,11 +108,6 @@ def create_application() -> FastAPI:
     # Exception Handling
     register_exception_handlers(app)
 
-    # Mount static files directory for uploads
-    upload_path = os.path.abspath(settings.UPLOAD_DIR)
-    os.makedirs(upload_path, exist_ok=True)
-    app.mount("/uploads", StaticFiles(directory=upload_path), name="uploads")
-
     # Root health endpoint (for load balancers and container monitors)
     @app.get(
         "/health",
@@ -108,6 +118,13 @@ def create_application() -> FastAPI:
     )
     def root_health(db: Session = Depends(get_db)) -> HealthResponse:
         return HealthService.check_health(db)
+
+    @app.get("/ready", response_model=HealthResponse, tags=["Health"])
+    def readiness(response: Response, db: Session = Depends(get_db)) -> HealthResponse:
+        health = HealthService.check_health(db)
+        if health.status != "healthy":
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return health
 
     # API v1 Router
     app.include_router(api_v1_router, prefix=settings.API_V1_STR)

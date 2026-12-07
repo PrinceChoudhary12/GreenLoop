@@ -1,10 +1,10 @@
 """Waste report API endpoints."""
 
 from typing import List, Optional
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
-from backend.app.core.deps import get_current_active_citizen
+from backend.app.core.deps import get_current_active_citizen, get_current_user
 from backend.app.db.session import get_db
 from backend.app.models.enums import ReportPriority, WasteCategory
 from backend.app.models.user import User
@@ -15,6 +15,16 @@ from backend.app.schemas.report import (
 from backend.app.services.report_service import ReportService
 
 router = APIRouter(prefix="/reports", tags=["Waste Reports"])
+
+
+@router.get("/{report_id}/image", response_class=Response)
+def get_report_image(
+    report_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    data, media_type = ReportService.get_report_image(db, report_id, current_user)
+    return Response(data, media_type=media_type, headers={"Cache-Control": "private, no-store"})
 
 
 @router.post(

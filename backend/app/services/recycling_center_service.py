@@ -66,6 +66,14 @@ class RecyclingCenterService:
         """Apply partial updates to an existing recycling center."""
         center = self.get_center(center_id)
         update_data = payload.model_dump(exclude_unset=True)
+        latitude = update_data.get("latitude", center.latitude)
+        longitude = update_data.get("longitude", center.longitude)
+        if (latitude is None) != (longitude is None):
+            raise AppException(
+                message="Latitude and longitude must be provided together.",
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                error_code="INVALID_COORDINATES",
+            )
         for field, value in update_data.items():
             setattr(center, field, value)
         return self.repo.update(center)

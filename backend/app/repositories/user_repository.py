@@ -1,9 +1,11 @@
 """User repository for database persistence."""
 
 from typing import Optional
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from backend.app.core.exceptions import DatabaseException
 from backend.app.models.enums import UserRole
 from backend.app.models.user import User
 from backend.app.repositories.base import BaseRepository
@@ -19,6 +21,24 @@ class UserRepository(BaseRepository[User]):
         """Fetch a user by unique lowercase email."""
         stmt = select(User).where(User.email == email.strip().lower())
         return self.db.scalars(stmt).first()
+
+    def replace_password(self, user_id: int, auth_version: int, password_hash: str) -> bool:
+        """Replace credentials only if the verified account version is still current."""
+        stmt = (
+            update(User)
+            .where(User.id == user_id, User.auth_version == auth_version, User.is_active.is_(True))
+            .values(password_hash=password_hash, auth_version=User.auth_version + 1)
+            .execution_options(synchronize_session=False)
+        )
+        try:
+            if self.db.execute(stmt).rowcount != 1:
+                self.db.rollback()
+                return False
+            self.db.commit()
+        except SQLAlchemyError:
+            self.db.rollback()
+            raise DatabaseException("Could not update account credentials.") from None
+        return True
 
     def get_all(
         self,

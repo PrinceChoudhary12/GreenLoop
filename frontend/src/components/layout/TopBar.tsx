@@ -144,7 +144,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Quick Create CTA (Citizens or authenticated users) */}
         {isAuthenticated && user?.role === 'CITIZEN' && (
-          <Link to="/report-waste" className="topbar-quick-create-btn">
+          <Link to="/report-waste" className="topbar-quick-create-btn" aria-label="Report waste">
             <Plus size={16} />
             <span className="quick-create-text">Report Waste</span>
           </Link>

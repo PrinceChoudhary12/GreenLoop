@@ -6,8 +6,8 @@ services:
     region: singapore
     branch: main
     buildCommand: pip install -r backend/requirements.txt
-    startCommand: python -m backend.scripts.run_migrations && uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /health
+    startCommand: python -m backend.scripts.run_migrations && uvicorn backend.app.main:app --no-proxy-headers --host 0.0.0.0 --port $PORT
+    healthCheckPath: /ready
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.8
@@ -25,3 +25,7 @@ services:
         value: "https://green-loop-beige.vercel.app,https://greenloop.vercel.app"
       - key: RATE_LIMIT_ENABLED
         value: "true"
+      - key: PROXY_MODE
+        value: forwarded
+      - key: TRUSTED_PROXY_NETWORKS
+        sync: false

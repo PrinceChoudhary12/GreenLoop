@@ -17,6 +17,8 @@ downloads/
 eggs/
 .eggs/
 lib/
+!/qa/lib/
+!/qa/lib/runner.mjs
 lib64/
 parts/
 sdist/
@@ -82,3 +84,10 @@ backups/
 *.cert
 *.pfx
 *.p12
+
+# Local deployment state and backup output
+/.greenloop-local/
+/qa/reports/
+*.dump
+*.backup
+*.bak

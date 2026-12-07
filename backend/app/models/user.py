@@ -1,7 +1,7 @@
 """User database model."""
 
 from typing import List, TYPE_CHECKING
-from sqlalchemy import Boolean, Enum, String
+from sqlalchemy import BigInteger, Boolean, Enum, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.models.base import BaseEntity
@@ -24,6 +24,7 @@ class User(BaseEntity):
         nullable=False,
     )
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    auth_version: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default=text("0"))
     role: Mapped[UserRole] = mapped_column(
         Enum(UserRole, native_enum=False),
         default=UserRole.CITIZEN,

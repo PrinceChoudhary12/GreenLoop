@@ -165,7 +165,6 @@ describe('analyticsService', () => {
   });
 
   it('handles API error responses with detail strings and objects', async () => {
-    // 1. message property
     let fetchMock = vi.fn().mockResolvedValue({
       ok: false,
       json: async () => ({ message: 'Not authenticated' }),
@@ -173,7 +172,6 @@ describe('analyticsService', () => {
     globalThis.fetch = fetchMock;
     await expect(getAnalyticsOverview('invalid-token')).rejects.toThrow('Not authenticated');
 
-    // 2. detail string property
     fetchMock = vi.fn().mockResolvedValue({
       ok: false,
       json: async () => ({ detail: 'Forbidden resource' }),
@@ -181,7 +179,6 @@ describe('analyticsService', () => {
     globalThis.fetch = fetchMock;
     await expect(getAnalyticsOverview('invalid-token')).rejects.toThrow('Forbidden resource');
 
-    // 3. fallback error message
     fetchMock = vi.fn().mockResolvedValue({
       ok: false,
       json: async () => {
@@ -191,6 +188,18 @@ describe('analyticsService', () => {
     globalThis.fetch = fetchMock;
     await expect(getAnalyticsOverview('invalid-token')).rejects.toThrow(
       'Failed to fetch platform analytics overview.'
+    );
+  });
+
+  it('handles nested API error messages', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      json: async () => ({ error: { message: 'Admin privileges required' } }),
+    });
+    globalThis.fetch = fetchMock;
+
+    await expect(getAnalyticsOverview('invalid-token')).rejects.toThrow(
+      'Admin privileges required'
     );
   });
 });

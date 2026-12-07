@@ -25,22 +25,40 @@ class AuthService:
     @staticmethod
     def register_citizen(db: Session, data: UserRegister) -> Tuple[User, str]:
         """Register a new citizen account and issue a JWT access token."""
-        return AuthService._register_user(db=db, data=data, role=UserRole.CITIZEN)
+        user = AuthService._register_user(
+            db=db,
+            data=data,
+            role=UserRole.CITIZEN,
+            is_active=True,
+        )
+        # Issue for the credentials just inserted, even if the refreshed row changes.
+        token = create_access_token(subject=user.id, role=user.role.value, auth_version=0)
+        return user, token
 
     @staticmethod
-    def register_collector(db: Session, data: UserRegister) -> Tuple[User, str]:
-        """Register a new collector account and issue a JWT access token."""
-        return AuthService._register_user(db=db, data=data, role=UserRole.COLLECTOR)
+    def register_collector(db: Session, data: UserRegister) -> User:
+        """Register a collector account pending administrator approval."""
+        return AuthService._register_user(
+            db=db,
+            data=data,
+            role=UserRole.COLLECTOR,
+            is_active=False,
+        )
 
     @staticmethod
-    def _register_user(db: Session, data: UserRegister, role: UserRole) -> Tuple[User, str]:
+    def _register_user(
+        db: Session,
+        data: UserRegister,
+        role: UserRole,
+        is_active: bool,
+    ) -> User:
         """Create a role-scoped account while preserving shared credential rules."""
         user_repo = UserRepository(db)
 
         # Check if email is already taken
         existing_user = user_repo.get_by_email(data.email)
         if existing_user:
-            logger.warning(f"Registration rejected: Email '{data.email}' already exists.")
+            logger.warning("Registration rejected for a duplicate account.")
             raise AppException(
                 message="An account with this email address already exists.",
                 status_code=status.HTTP_409_CONFLICT,
@@ -56,14 +74,11 @@ class AuthService:
             email=data.email,
             password_hash=password_hash,
             role=role,
-            is_active=True,
+            is_active=is_active,
         )
         user = user_repo.create(new_user)
-        logger.info(f"{role.value.title()} registered successfully: User ID {user.id} ({user.email})")
-
-        # Generate JWT access token
-        token = create_access_token(subject=user.id, role=user.role.value)
-        return user, token
+        logger.info(f"{role.value.title()} registered successfully: User ID {user.id}")
+        return user
 
     @staticmethod
     def authenticate_user(db: Session, data: UserLogin) -> Tuple[User, str]:
@@ -79,7 +94,13 @@ class AuthService:
         )
 
         if not user:
-            logger.warning(f"Login failed: User not found for email '{data.email}'.")
+            logger.warning("Login rejected for an unknown account.")
+            raise invalid_cred_error
+
+        # Bind the token to the same credential snapshot that bcrypt verified.
+        auth_version = user.auth_version
+        if not verify_password(data.password, user.password_hash):
+            logger.warning(f"Login failed: Invalid password for User ID {user.id}.")
             raise invalid_cred_error
 
         if not user.is_active:
@@ -90,12 +111,8 @@ class AuthService:
                 error_code="ACCOUNT_INACTIVE",
             )
 
-        if not verify_password(data.password, user.password_hash):
-            logger.warning(f"Login failed: Invalid password for User ID {user.id}.")
-            raise invalid_cred_error
-
         logger.info(f"User authenticated successfully: User ID {user.id}")
-        token = create_access_token(subject=user.id, role=user.role.value)
+        token = create_access_token(subject=user.id, role=user.role.value, auth_version=auth_version)
         return user, token
 
     @staticmethod
@@ -111,6 +128,7 @@ class AuthService:
     def change_password(db: Session, user: User, data: "UserPasswordChange") -> None:
         """Change user password after verifying current credentials."""
         user_repo = UserRepository(db)
+        auth_version = user.auth_version
         if not verify_password(data.current_password, user.password_hash):
             logger.warning(f"Password change failed: Incorrect current password for User ID {user.id}.")
             raise AppException(
@@ -119,6 +137,11 @@ class AuthService:
                 error_code="INVALID_CURRENT_PASSWORD",
             )
 
-        user.password_hash = get_password_hash(data.new_password)
-        user_repo.update(user)
-        logger.info(f"Password changed successfully for User ID {user.id}")
+        user_id = user.id
+        if not user_repo.replace_password(user_id, auth_version, get_password_hash(data.new_password)):
+            raise AppException(
+                message="Account credentials changed. Sign in again before changing your password.",
+                status_code=status.HTTP_409_CONFLICT,
+                error_code="CREDENTIALS_CHANGED",
+            )
+        logger.info(f"Password changed successfully for User ID {user_id}")

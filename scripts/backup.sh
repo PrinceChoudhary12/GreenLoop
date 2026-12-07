@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
-# ==============================================================================
-# GreenLoop - Automated Backup Script for Staging / Production
-# Dumps PostgreSQL database and archives persistent uploaded media.
-# ==============================================================================
+# Run from the Compose project directory after pausing application writes.
 set -euo pipefail
+umask 077
 
-BACKUP_DIR="${BACKUP_DIR:-backups}"
-mkdir -p "$BACKUP_DIR"
-TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
+backup_dir="${BACKUP_DIR:-backups}"
+mkdir -p "$backup_dir"
+backup_dir="$(cd "$backup_dir" && pwd)"
+timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+working="$(mktemp -d "$backup_dir/.greenloop-$timestamp.XXXXXXXX")"
+trap 'rm -rf "$working"' EXIT
 
-echo "==> Backing up PostgreSQL database..."
-docker compose exec -T db pg_dump -U "${POSTGRES_USER:-greenloop_user}" "${POSTGRES_DB:-greenloop}" | gzip > "$BACKUP_DIR/db_backup_${TIMESTAMP}.sql.gz"
-echo "  ✓ Database dump saved to: $BACKUP_DIR/db_backup_${TIMESTAMP}.sql.gz"
-
-echo "==> Backing up uploads volume..."
-docker run --rm -v greenloop_uploads_data:/data -v "$(pwd)/$BACKUP_DIR":/backup alpine tar czf "/backup/uploads_backup_${TIMESTAMP}.tar.gz" -C /data .
-echo "  ✓ Uploads archive saved to: $BACKUP_DIR/uploads_backup_${TIMESTAMP}.tar.gz"
-
-echo "==> Backup completed successfully at $(date -u '+%Y-%m-%d %H:%M:%SZ')."
+docker compose exec -T db sh -ec 'pg_dump --format=custom -U "$POSTGRES_USER" "$POSTGRES_DB"' \
+    > "$working/postgres.dump"
+docker compose exec -T backend tar -czf - -C /app/uploads . \
+    > "$working/uploads.tar.gz"
+docker compose exec -T db pg_restore --list < "$working/postgres.dump" >/dev/null
+tar -tzf "$working/uploads.tar.gz" >/dev/null
+(
+    cd "$working"
+    shasum -a 256 postgres.dump uploads.tar.gz > SHA256SUMS
+)
+destination="$backup_dir/${working##*/.}"
+mv "$working" "$destination"
+printf 'Backup completed in %s\n' "$destination"

@@ -27,7 +27,7 @@ class HealthService:
                 details="Database connection active and responsive",
             )
         except Exception as e:
-            logger.error(f"Health check database probe failed: {str(e)}")
+            logger.error("Health check database probe failed (%s).", type(e).__name__)
             components["database"] = ServiceComponentHealth(
                 status="unhealthy",
                 details="Unable to execute query on database connection",

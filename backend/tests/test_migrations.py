@@ -2,7 +2,6 @@
 
 import os
 import tempfile
-import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect
@@ -40,6 +39,7 @@ def test_alembic_migrations_lifecycle():
             "user_locations",
             "recycling_centers",
             "alembic_version",
+            "rate_limit_counters",
         }
         assert expected_tables.issubset(tables), f"Missing tables after upgrade: {expected_tables - tables}"
 
@@ -56,3 +56,15 @@ def test_alembic_migrations_lifecycle():
         inspector = inspect(engine)
         reapplied_tables = set(inspector.get_table_names())
         assert expected_tables.issubset(reapplied_tables)
+
+
+def test_production_schema_check_refuses_unversioned_database(tmp_path, monkeypatch):
+    import pytest
+    from backend.app import main
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'unversioned.db'}")
+    monkeypatch.setattr(main, "engine", engine)
+    with pytest.raises(RuntimeError, match="not at the packaged Alembic head"):
+        main.verify_migration_head()
+    assert inspect(engine).get_table_names() == []
+    engine.dispose()

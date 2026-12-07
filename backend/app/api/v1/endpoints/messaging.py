@@ -28,11 +28,18 @@ router = APIRouter(prefix="/messaging", tags=["Direct Messaging"])
     description="Retrieve all direct conversations for the authenticated user.",
 )
 def list_conversations(
+    skip: int = Query(default=0, ge=0, description="Pagination offset"),
+    limit: int = Query(default=50, ge=1, le=100, description="Pagination limit"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ConversationListResponse:
     """List conversations for current user."""
-    return MessagingService.list_user_conversations(db=db, current_user=current_user)
+    return MessagingService.list_user_conversations(
+        db=db,
+        current_user=current_user,
+        skip=skip,
+        limit=limit,
+    )
 
 
 @router.post(
@@ -62,12 +69,18 @@ def get_messages(
     conversation_id: int,
     skip: int = Query(default=0, ge=0, description="Pagination offset"),
     limit: int = Query(default=50, ge=1, le=100, description="Pagination limit (max 100)"),
+    latest: bool = Query(default=False, description="Count pagination offset back from newest messages"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MessageListResponse:
     """Get message history for conversation."""
     return MessagingService.get_conversation_messages(
-        db=db, current_user=current_user, conversation_id=conversation_id, skip=skip, limit=limit
+        db=db,
+        current_user=current_user,
+        conversation_id=conversation_id,
+        skip=skip,
+        limit=limit,
+        latest=latest,
     )
 
 

@@ -43,12 +43,11 @@ def test_create_report_success(client: TestClient):
     assert "created_at" in data
 
 
-def test_create_report_with_image(client: TestClient):
+def test_create_report_with_image(client: TestClient, valid_png_bytes: bytes):
     """Verify report submission with optional valid image attachment."""
     headers = _get_auth_headers(client, "citizen_img@example.com")
 
-    # Mock PNG file
-    fake_png = io.BytesIO(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4")
+    fake_png = io.BytesIO(valid_png_bytes)
     files = {"image": ("test_litter.png", fake_png, "image/png")}
     form_data = {
         "category": "GLASS",
@@ -62,8 +61,16 @@ def test_create_report_with_image(client: TestClient):
 
     data = response.json()
     assert data["image_path"] is not None
-    assert data["image_path"].startswith("/uploads/")
-    assert data["image_path"].endswith(".png")
+    assert data["image_path"] == f'/api/v1/reports/{data["id"]}/image'
+    denied = client.get(data["image_path"])
+    assert denied.status_code == 401
+    response = client.get(data["image_path"], headers=headers)
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert response.headers["Content-Type"] == "image/png"
+    stranger = _get_auth_headers(client, "image-stranger@example.test")
+    assert client.get(data["image_path"], headers=stranger).status_code == 404
+    assert client.get("/uploads/any-photo.png").status_code == 404
 
 
 def test_create_report_validation_errors(client: TestClient):
@@ -156,3 +163,74 @@ def test_get_report_details_ownership_enforcement(client: TestClient):
     res_other = client.get(f"/api/v1/reports/{report_id}", headers=headers_other)
     assert res_other.status_code == status.HTTP_403_FORBIDDEN
     assert res_other.json()["error"]["code"] == "UNAUTHORIZED_REPORT_ACCESS"
+
+
+def test_report_photo_visibility_and_revocation(client, db_session, valid_png_bytes):
+    from backend.app.core.security import create_access_token
+    from backend.app.models.enums import ReportStatus, UserRole
+    from backend.app.models.report import WasteReport
+    from backend.app.models.user import User
+
+    owner = _get_auth_headers(client, "photo-owner@example.test")
+    response = client.post("/api/v1/reports", headers=owner,
+        data={"category": "PLASTIC", "description": "Synthetic report photo", "location": "Test location"},
+        files={"image": ("photo.png", valid_png_bytes, "image/png")})
+    assert response.status_code == 201
+    location = response.json()["image_path"]
+    report = db_session.get(WasteReport, response.json()["id"])
+    collector = User(name="Photo Collector", email="photo-collector@example.test", role=UserRole.COLLECTOR, password_hash="unused")
+    admin = User(name="Photo Admin", email="photo-admin@example.test", role=UserRole.ADMIN, password_hash="unused")
+    db_session.add_all([collector, admin])
+    db_session.commit()
+
+    def headers(user):
+        return {"Authorization": "Bearer " + create_access_token(user.id)}
+
+    collector_token = headers(collector)
+    assert client.get(location, headers=collector_token).status_code == 200
+    report.status = ReportStatus.RESOLVED
+    db_session.commit()
+    assert client.get(location, headers=collector_token).status_code == 404
+    assert client.get(location, headers=headers(admin)).status_code == 200
+    report.collector_id = collector.id
+    db_session.commit()
+    assert client.get(location, headers=collector_token).status_code == 200
+    collector.auth_version += 1
+    db_session.commit()
+    assert client.get(location, headers=collector_token).status_code == 401
+
+
+def test_failed_and_uncertain_report_writes_handle_photos_differently(
+    client, db_session, monkeypatch, valid_png_bytes, tmp_path,
+):
+    import pytest
+    from sqlalchemy import select
+    from backend.app.models.report import WasteReport
+
+    headers = _get_auth_headers(client, "write-outcome@example.test")
+    def submit():
+        return client.post("/api/v1/reports", headers=headers,
+            data={"category": "PLASTIC", "description": "Synthetic write outcome", "location": "Test location"},
+            files={"image": ("photo.png", valid_png_bytes, "image/png")})
+
+    def fail_flush(*args, **kwargs):
+        raise RuntimeError("synthetic flush failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db_session, "flush", fail_flush)
+        with pytest.raises(RuntimeError, match="synthetic flush failure"):
+            submit()
+    assert list(tmp_path.iterdir()) == []
+
+    original_commit = db_session.commit
+    def lose_acknowledgement():
+        original_commit()
+        raise RuntimeError("synthetic commit acknowledgement failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db_session, "commit", lose_acknowledgement)
+        with pytest.raises(RuntimeError, match="synthetic commit acknowledgement failure"):
+            submit()
+    report = db_session.scalar(select(WasteReport).where(WasteReport.description == "Synthetic write outcome"))
+    assert report is not None
+    assert client.get(f"/api/v1/reports/{report.id}/image", headers=headers).status_code == 200
