@@ -151,7 +151,7 @@
 .points-value {
   font-size: 2.5rem;
   font-weight: 800;
-  color: var(--color-text-main, #1f2937);
+  color: var(--color-text-primary, #1f2937);
 }
 
 .points-unit {
@@ -206,7 +206,7 @@
   border: 1px solid var(--color-border-subtle, #e2e8f0);
   border-radius: var(--radius-md, 10px);
   background: var(--color-surface-bg, #f8faf9);
-  color: #15803d;
+  color: var(--color-success-text, #166534);
 }
 
 .rewards-streak-card > div {
@@ -217,7 +217,7 @@
 }
 
 .rewards-streak-card strong {
-  color: var(--color-text-main, #1f2937);
+  color: var(--color-text-primary, #1f2937);
 }
 
 .rewards-streak-card span {
@@ -278,8 +278,8 @@
   flex: 0 0 34px;
   place-items: center;
   border-radius: 50%;
-  background: #ecfdf5;
-  color: #15803d;
+  background: var(--color-success-bg, #ecfdf5);
+  color: var(--color-success-text, #166534);
 }
 
 .history-activity-copy {
@@ -291,7 +291,7 @@
 
 .history-activity-copy strong,
 .leaderboard-name {
-  color: var(--color-text-main, #1f2937);
+  color: var(--color-text-primary, #1f2937);
   font-size: 0.88rem;
 }
 
@@ -302,7 +302,7 @@
 
 .history-points,
 .rewards-leaderboard-list li > strong {
-  color: #15803d;
+  color: var(--color-success-text, #166534);
   font-size: 0.9rem;
   white-space: nowrap;
 }
@@ -314,7 +314,7 @@
   flex: 0 0 30px;
   place-items: center;
   border-radius: 50%;
-  background: #f1f5f9;
+  background: var(--color-surface-hover, #f1f5f9);
   color: var(--color-text-secondary, #475569);
   font-weight: 700;
   font-size: 0.8rem;
@@ -365,7 +365,7 @@
 .stat-val {
   font-size: 1.5rem;
   font-weight: 800;
-  color: var(--color-text-main, #1f2937);
+  color: var(--color-text-primary, #1f2937);
 }
 
 .stat-lbl {
@@ -406,7 +406,7 @@
 
 .rewards-point-guide .pts {
   min-width: 42px;
-  color: #15803d;
+  color: var(--color-success-text, #166534);
   font-weight: 800;
 }
 

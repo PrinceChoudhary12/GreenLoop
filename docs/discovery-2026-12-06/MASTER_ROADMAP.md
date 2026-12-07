@@ -71,3 +71,9 @@ Phase 19 preparation is a precondition for Phase 18. Phase 19 production validat
 - Stage 5 is COMPLETE LOCALLY for workflow and publication preparation, with the release SHA check pending authorized publication.
 - Stage 6 is COMPLETE LOCALLY for architecture and pricing evaluation. Linux ARM64 is the intended platform.
 - Stage 7 is BLOCKED pending external staging approval and independently approved public rollout.
+
+### Publication and free staging preparation
+
+- GitHub release publication is COMPLETE AND VERIFIED for the initial release commit with successful ARM64 hosted CI. Follow-up verification runs on the same dedicated branch.
+- Local theme and deprecation remediation is COMPLETE LOCALLY within the documented scope. Manual screen-reader checks and behavior-preserving lint refactors remain open.
+- OCI staging instructions, project-scoped Compose settings, and synthetic hosted browser tests are prepared. Staging and public production remain BLOCKED pending their respective approvals.

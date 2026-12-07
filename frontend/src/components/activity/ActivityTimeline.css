@@ -75,7 +75,7 @@
 
 .activity-card {
   flex: 1;
-  background: var(--color-card-bg, #ffffff);
+  background: var(--color-surface-card, #ffffff);
   border: 1px solid var(--color-border, #e2e8f0);
   border-radius: 8px;
   padding: 0.875rem 1rem;

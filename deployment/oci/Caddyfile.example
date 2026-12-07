@@ -1,0 +1,3 @@
+{$GREENLOOP_HOSTNAME} {
+    reverse_proxy 127.0.0.1:{$GREENLOOP_LOOPBACK_PORT}
+}

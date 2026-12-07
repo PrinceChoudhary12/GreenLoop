@@ -311,7 +311,7 @@ def test_analytics_overview_invalid_time_range_rejected(client: TestClient, db_s
     headers = {"Authorization": f"Bearer {admin_token}"}
 
     response = client.get("/api/v1/analytics/overview?time_range=invalid_99d", headers=headers)
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 def test_analytics_overview_unauthenticated_rejected(client: TestClient):
@@ -382,7 +382,7 @@ def test_analytics_categories_invalid_time_range_rejected(client: TestClient, db
     headers = {"Authorization": f"Bearer {admin_token}"}
 
     response = client.get("/api/v1/analytics/categories?time_range=bad_range", headers=headers)
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 def test_analytics_categories_rbac_enforcement(client: TestClient, db_session: Session):
@@ -456,11 +456,11 @@ def test_analytics_trends_invalid_parameters_rejected(client: TestClient, db_ses
 
     # Invalid interval
     res1 = client.get("/api/v1/analytics/trends?interval=hourly", headers=headers)
-    assert res1.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert res1.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     # Invalid time_range
     res2 = client.get("/api/v1/analytics/trends?time_range=1year", headers=headers)
-    assert res2.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert res2.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 def test_analytics_trends_rbac_enforcement(client: TestClient, db_session: Session):
@@ -536,7 +536,7 @@ def test_collector_performance_invalid_time_range_rejected(client: TestClient, d
         "/api/v1/analytics/collectors-performance?time_range=invalid_365d",
         headers=headers,
     )
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 def test_collector_performance_rbac_enforcement(client: TestClient, db_session: Session):

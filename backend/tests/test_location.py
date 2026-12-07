@@ -56,7 +56,7 @@ class TestLocationEndpoints:
             headers={"Authorization": f"Bearer {token}"},
             json={"latitude": 105.0, "longitude": -122.4194},
         )
-        assert res1.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert res1.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
         # Invalid longitude (< -180)
         res2 = client.post(
@@ -64,7 +64,7 @@ class TestLocationEndpoints:
             headers={"Authorization": f"Bearer {token}"},
             json={"latitude": 37.7749, "longitude": -200.0},
         )
-        assert res2.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert res2.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     def test_toggle_consent(self, client: TestClient, db_session: Session):
         """User can enable or disable location sharing consent."""

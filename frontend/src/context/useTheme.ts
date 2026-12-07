@@ -9,7 +9,7 @@ import {
   type BorderRadiusMode,
   type SidebarMode,
   type UserPreferences,
-} from './ThemeContext';
+} from './themePreferences';
 
 export type {
   ThemeId,

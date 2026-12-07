@@ -108,7 +108,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         sanitized_errors = _sanitize_validation_errors(exc.errors())
         logger.warning("Request validation failed.")
         return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content={
                 "error": {
                     "code": "VALIDATION_ERROR",

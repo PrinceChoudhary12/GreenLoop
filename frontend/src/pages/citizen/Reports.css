@@ -98,7 +98,7 @@
 }
 
 .view-link {
-  color: var(--color-brand-primary);
+  color: var(--color-brand-dark);
   font-weight: var(--font-weight-medium);
   text-decoration: none;
   white-space: nowrap;

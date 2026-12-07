@@ -200,7 +200,7 @@ def test_register_password_mismatch(client: TestClient):
         "password_confirm": "DifferentPassword123",
     }
     response = client.post("/api/v1/auth/register", json=payload)
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 def test_registration_rejects_mass_assignment_and_unsupported_bcrypt_password_length(
@@ -217,7 +217,7 @@ def test_registration_rejects_mass_assignment_and_unsupported_bcrypt_password_le
             "is_active": False,
         },
     )
-    assert role_override.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert role_override.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     oversized_password = "x" * 73
     response = client.post(
@@ -229,7 +229,7 @@ def test_registration_rejects_mass_assignment_and_unsupported_bcrypt_password_le
             "password_confirm": oversized_password,
         },
     )
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 def test_login_success(client: TestClient):
@@ -366,7 +366,7 @@ def test_profile_update_rejects_sensitive_mass_assignment(client: TestClient, db
             "id": user.id + 1,
         },
     )
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     db_session.refresh(user)
     assert user.name == "Citizen Member"
     assert user.role == UserRole.CITIZEN
@@ -392,7 +392,7 @@ def test_profile_update_rejects_invalid_sanitized_names(client: TestClient, db_s
         headers={"Authorization": f"Bearer {token}"},
         json={"name": name},
     )
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     db_session.refresh(user)
     assert user.name == "Valid Name"
 
@@ -440,7 +440,7 @@ def test_password_change_verifies_current_password_and_validates_bcrypt_limit(
             "new_password_confirm": "DifferentPassword789!",
         },
     )
-    assert mismatch.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert mismatch.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     too_long = "x" * 73
     invalid_length = client.put(
@@ -452,7 +452,7 @@ def test_password_change_verifies_current_password_and_validates_bcrypt_limit(
             "new_password_confirm": too_long,
         },
     )
-    assert invalid_length.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert invalid_length.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     assert client.get("/api/v1/auth/me", headers=headers).status_code == status.HTTP_200_OK
 

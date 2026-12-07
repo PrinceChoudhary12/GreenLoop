@@ -52,16 +52,6 @@ Production requires an explicit deployment-generated signing secret with at leas
 
 The exact proposed path manifest is `.greenloop-local/release-paths.nul`, a NUL-delimited local file. It includes existing user-authored source changes in the candidate. It excludes the unrelated untracked PDFs and JPEG, QA output, and local deployment state. Review the path list and complete change set before approval. The production candidate targets Linux ARM64. The workflow uses the matching GitHub-hosted runner and audits the exact distributions installed in the backend image.
 
-After explicit Git approval and working-tree review, execute from the project root:
-
-```sh
-git diff --cached --quiet
-git switch -c codex/greenloop-v2-release
-git --literal-pathspecs add --pathspec-from-file=.greenloop-local/release-paths.nul --pathspec-file-nul
-git diff --cached --check
-git diff --cached --stat
-git commit -m "Prepare GreenLoop V2 release candidate"
-git push -u origin codex/greenloop-v2-release
-```
+The authorized initial publication is complete on `codex/greenloop-v2-release`. Its SHA is `8c0360dfba9a7a0c4999b476fd4699fba27af2d7`. The ARM64 workflow completed successfully. Keep follow-up commits on the same branch and require CI on the candidate SHA. [Initial release CI](https://github.com/PrinceChoudhary12/GreenLoop/actions/runs/47873371985)
 
 Authorize staging and any costs independently. Require a successful workflow run on the actual SHA before selecting the ARM64 image digests for staging. Hosted environment configuration, ingress verification, monitoring, backup and rollback actions are recorded in [Production readiness](PRODUCTION_READINESS.md).

@@ -438,7 +438,7 @@
 }
 
 .profile-logout-btn {
-  color: var(--color-error, #dc2626) !important;
+  color: var(--color-error-text, #991b1b) !important;
   border-color: transparent !important;
 }
 .profile-logout-btn:hover {

@@ -1,0 +1,34 @@
+services:
+  db:
+    build: !reset null
+    container_name: !reset null
+    image: ${GREENLOOP_POSTGRES_IMAGE:?Set the scanned PostgreSQL image digest}
+    platform: linux/arm64
+  backend:
+    build: !reset null
+    container_name: !reset null
+    image: ${GREENLOOP_BACKEND_IMAGE:?Set the scanned backend image digest}
+    platform: linux/arm64
+  frontend:
+    build: !reset null
+    container_name: !reset null
+    image: ${GREENLOOP_FRONTEND_IMAGE:?Set the scanned frontend image digest}
+    platform: linux/arm64
+    ports: !override
+      - "127.0.0.1:${PORT:-18080}:8080"
+    volumes:
+      - type: bind
+        source: ${GREENLOOP_TRUSTED_EDGE_FILE:?Set the approved local Nginx real-IP include path}
+        target: /etc/nginx/conf.d/trusted-edge.conf
+        read_only: true
+        bind:
+          create_host_path: false
+volumes:
+  postgres_data:
+    name: ${COMPOSE_PROJECT_NAME:?Select a deployment project}_postgres_data
+  uploads_data:
+    name: ${COMPOSE_PROJECT_NAME:?Select a deployment project}_uploads_data
+
+networks:
+  greenloop_net:
+    name: ${COMPOSE_PROJECT_NAME:?Select a deployment project}_network

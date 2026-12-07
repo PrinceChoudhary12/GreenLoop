@@ -87,7 +87,7 @@ def test_create_report_validation_errors(client: TestClient):
         },
         headers=headers,
     )
-    assert res1.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert res1.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     # Description too short
     res2 = client.post(
@@ -99,7 +99,7 @@ def test_create_report_validation_errors(client: TestClient):
         },
         headers=headers,
     )
-    assert res2.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert res2.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 def test_list_reports_user_isolation(client: TestClient):

@@ -360,7 +360,7 @@ def test_admin_status_update_rejects_mass_assignment(client: TestClient, db_sess
         headers={"Authorization": f"Bearer {admin_token}"},
         json={"is_active": False, "role": "ADMIN"},
     )
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     db_session.refresh(citizen_user)
     assert citizen_user.role == UserRole.CITIZEN
     assert citizen_user.is_active is True

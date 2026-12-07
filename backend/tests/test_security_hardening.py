@@ -190,5 +190,5 @@ def test_request_payload_too_large_rejection(client: TestClient):
     """Verify requests with Content-Length exceeding maximum allowed bytes are rejected with 413."""
     headers = {"content-length": str(15 * 1024 * 1024)}  # 15 MB
     res = client.post("/api/v1/auth/login", json={}, headers=headers)
-    assert res.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+    assert res.status_code == status.HTTP_413_CONTENT_TOO_LARGE
     assert res.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"

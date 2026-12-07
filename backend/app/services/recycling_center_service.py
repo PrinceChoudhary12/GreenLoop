@@ -71,7 +71,7 @@ class RecyclingCenterService:
         if (latitude is None) != (longitude is None):
             raise AppException(
                 message="Latitude and longitude must be provided together.",
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 error_code="INVALID_COORDINATES",
             )
         for field, value in update_data.items():

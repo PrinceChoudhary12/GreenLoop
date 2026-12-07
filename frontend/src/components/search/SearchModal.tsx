@@ -112,7 +112,10 @@ const QUICK_ACTIONS: QuickAction[] = [
   },
 ];
 
-export const SearchModal: React.FC<SearchModalProps> = ({ isOpen, onClose }) => {
+export const SearchModal: React.FC<SearchModalProps> = ({ isOpen, onClose }) =>
+  isOpen ? <OpenSearchModal onClose={onClose} /> : null;
+
+const OpenSearchModal: React.FC<Pick<SearchModalProps, 'onClose'>> = ({ onClose }) => {
   const { user, token } = useAuth();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
@@ -134,16 +137,10 @@ export const SearchModal: React.FC<SearchModalProps> = ({ isOpen, onClose }) => 
     return action.title.toLowerCase().includes(q) || action.subtitle.toLowerCase().includes(q);
   });
 
-  // Focus input when modal opens
   useEffect(() => {
-    if (isOpen) {
-      setQuery('');
-      setSearchResults([]);
-      setError(null);
-      setSelectedIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 50);
-    }
-  }, [isOpen]);
+    inputRef.current?.focus();
+    return () => activeAbortController.current?.abort();
+  }, []);
 
   // Debounced server search execution
   const executeServerSearch = useCallback(
@@ -203,16 +200,14 @@ export const SearchModal: React.FC<SearchModalProps> = ({ isOpen, onClose }) => 
     return () => clearTimeout(timer);
   }, [query, executeServerSearch]);
 
-  const handleSelectRoute = (to: string) => {
+  const handleSelectRoute = useCallback((to: string) => {
     onClose();
     navigate(to);
-  };
+  }, [navigate, onClose]);
 
   // Keyboard navigation handler (ArrowUp, ArrowDown, Enter, Escape)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isOpen) return;
-
       if (e.key === 'Escape') {
         onClose();
         return;
@@ -243,9 +238,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({ isOpen, onClose }) => 
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose, query, searchResults, filteredActions, selectedIndex]);
-
-  if (!isOpen) return null;
+  }, [onClose, query, searchResults, filteredActions, selectedIndex, handleSelectRoute]);
 
   const isServerSearch = query.trim().length >= 2;
 

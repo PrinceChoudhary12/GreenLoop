@@ -56,7 +56,7 @@
 .form-section-title {
   font-size: var(--font-size-base);
   font-weight: var(--font-weight-semibold);
-  color: var(--color-brand-primary);
+  color: var(--color-brand-dark);
   margin: 0;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -100,7 +100,7 @@
 }
 
 .priority-selected {
-  border-color: var(--color-brand-primary);
+  border-color: var(--color-brand-dark);
   background-color: var(--color-brand-tint);
 }
 
@@ -112,7 +112,7 @@
 
 .priority-option-hint {
   font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
   line-height: 1.4;
 }
 
@@ -131,7 +131,7 @@
 }
 
 .image-upload-area:hover {
-  border-color: var(--color-brand-primary);
+  border-color: var(--color-brand-dark);
   background-color: var(--color-brand-tint);
   color: var(--color-brand-dark);
 }
